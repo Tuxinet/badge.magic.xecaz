@@ -2,6 +2,10 @@
 #include "button.h"
 #include <stdbool.h>
 
+void grey_off(void); // main.c
+int grey_key1(void);
+int grey_key2(void);
+
 #define DEBOUNCE_HIGH_THRES (200) // 0-255
 #define DEBOUNCE_LOW_THRES  (55)  // 0-255
 #define LONGPRESS_THRES     (25)  // Hz
@@ -49,10 +53,18 @@ void btn_tick(void)
 	for (int i = 0; i < KEY_INDEX; i++) {
 		if (onePressPending[i]) {
 			onePressPending[i] = false;
+			// a key that does something ends a grey picture or animation;
+			// one without a function (KEY1 while playing) leaves it alone
+			if (i == KEY1 && grey_key1())
+				continue; // used for the engine's speed readout
+			if (i == KEY2 && grey_key2())
+				continue; // went on to the next stored animation
+			if (onePressHandler[i]) grey_off();
 			if (onePressHandler[i]) onePressHandler[i]();
 		}
 		if (longPressPending[i]) {
 			longPressPending[i] = false;
+			if (longPressHandler[i]) grey_off();
 			if (longPressHandler[i]) longPressHandler[i]();
 		}
 	}

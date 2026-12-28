@@ -190,6 +190,8 @@ const uint8_t (*cmd_lut[])(uint8_t *val, uint16_t len) = {
 	save_cfg,
 	load_fallback_cfg,
 	misc,
+	stream_grey, // 0x09
+	store_grey,  // 0x0a
 };
 
 #define CMD_LUT_LEN (sizeof(cmd_lut) / sizeof(cmd_lut[0]))

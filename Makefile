@@ -63,6 +63,7 @@ CH5xx_ble_firmware_library/StdPeriphDriver/CH58x_usb2dev.c \
 CH5xx_ble_firmware_library/StdPeriphDriver/CH58x_spi1.c \
 CH5xx_ble_firmware_library/RVMSIS/core_riscv.c \
 src/main.c \
+src/fx.c \
 src/debug.c \
 src/leddrv.c \
 src/button.c \
@@ -162,6 +163,11 @@ CFLAGS += -DHARDWARE_REV3=$(HARDWARE_REV3)
 endif
 
 CFLAGS += -DHW_KEY_COUNT=$(KEY_COUNT)
+
+# Boards like B1144C_250901: PB23 is the reset pin there, LED line T is on PB6, J and K stay on PB15/PB14
+ifeq ($(LED_PIN_T_B6), 1)
+CFLAGS += -DLED_PIN_T_B6
+endif
 
 CFLAGS += -DVERSION='"$(VERSION)"' -DVERSION_ABBR='"$(VERSION_ABBR)"'
 CFLAGS += -DCLK_OSC32K=2

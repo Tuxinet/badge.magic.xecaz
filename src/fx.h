@@ -1,0 +1,34 @@
+#ifndef __FX_H__
+#define __FX_H__
+
+#include <stdint.h>
+
+#define FX_W (44)
+#define FX_H (11)
+
+/* Effects engine: draws a "scene" (pictures + a list of steps, made by
+ * tools/fxscene.py) as it goes, one display picture per call. No hardware
+ * in here, so the same file runs on a PC (tools/fxsim.c).
+ *
+ * Scene, little endian:
+ *   0 number of pictures, 1 number of steps,
+ *   2 time per display picture in units of 0.625 ms (0 = 40 = 25 ms; used by main.c), 3 zero
+ *   4 per picture: width, height, offset of its pixels in the scene (16 bit)
+ *     pixels: 4 bits each, row by row, high half of a byte first
+ *   then per step 20 bytes:
+ *     0  kind: 0 dark, 1 view, 2 burst
+ *     1  picture
+ *     2  duration in ms (16 bit)
+ *     4  zoom at the start, 6 at the end: log2(zoom) * 256, signed 16 bit
+ *        (zoom 1 = one picture pixel per LED)
+ *     8  angle at the start, 10 at the end: 1/1024 turns, signed, clockwise
+ *     12 pan width, 13 pan height in quarter pixels, 14 laps: the view
+ *        moves over the picture in a lying figure 8, laps times
+ *     16 rock: the angle swings by this much (1/256 turns) twice per lap
+ *     17 glitch strength 0..3
+ *     18 gain in 1/16 (0 = 16 = none): thin lines lose light when turned or shrunk
+ */
+int fx_init(const uint8_t *scene, uint32_t len); // 0 = scene accepted
+void fx_frame(uint32_t now_ms, uint8_t *out);   // FX_W * FX_H levels 0..15, row by row
+
+#endif

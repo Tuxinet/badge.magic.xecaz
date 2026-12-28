@@ -5,7 +5,11 @@
 #include "bmlist.h"
 #include "debug.h"
 
-#define ANI_ANIMATION_STEPS     (5) // steps
+/* film frames: one step a frame (was 5). Speed 1..8 = 5, 5.7, 6.7, 8, 10, 13.3, 20, 40 frames a second */
+#define ANI_ANIMATION_STEPS (1)
+/* A picture arrives in blocks of 8 columns, so a 44-column frame comes as 48: up to 4 columns of
+ * padding at the end are not a frame of their own. */
+#define FILM_FRAMES(w) (((w) + LED_COLS - 5) / LED_COLS)
 #define ANI_FIXED_STEPS         (LED_COLS) // steps
 
 #define MAX(x, y) (((x) > (y)) ? (x) : (y))
@@ -400,7 +404,7 @@ int ani_snowflake(bm_t *bm, uint16_t *fb)
 int ani_animation(bm_t *bm, uint16_t *fb)
 {
 	int frame_steps = ANI_ANIMATION_STEPS;
-	int frames = ALIGN(bm->width, LED_COLS) / LED_COLS;
+	int frames = FILM_FRAMES(bm->width);
 	int total_steps = frame_steps * frames;
 	int frame = mod(bm->anim_step, total_steps)/frame_steps;
 
@@ -414,7 +418,7 @@ int ani_animation(bm_t *bm, uint16_t *fb)
 int ani_fixed(bm_t *bm, uint16_t *fb)
 {
 	int frame_steps = ANI_FIXED_STEPS;
-	int frames = ALIGN(bm->width, LED_COLS) / LED_COLS;
+	int frames = FILM_FRAMES(bm->width);
 	int total_steps = frame_steps * frames;
 	int frame = mod(bm->anim_step, total_steps)/frame_steps;
 

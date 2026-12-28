@@ -1,0 +1,324 @@
+/* speed matters more than size here: this is drawn up to 60 times a second */
+#pragma GCC optimize("O2")
+#include <string.h>
+#include "fx.h"
+#include "fx_tab.h"
+
+/* On the badge the drawing loop runs from RAM: code in the flash executes
+ * several times slower (measured 2026-12-29: about 6 us per point). */
+#ifdef __riscv
+#define FX_RAM __attribute__((section(".highcode"), noinline))
+#else
+#define FX_RAM
+#endif
+
+#define STEP_SIZE (20)
+enum { K_DARK, K_VIEW, K_BURST };
+
+static const uint8_t *sc;
+static uint8_t nimg, nsteps;
+static uint8_t cur;         // step being shown
+static uint8_t started;
+static uint32_t t0;         // when it began, ms
+static uint32_t rnd = 0x1234567;
+static uint32_t burst_seed;
+
+// glitch: one pattern of disturbed rows, kept for a few pictures
+static int8_t g_shift[FX_H];
+static uint8_t g_dim[FX_H]; // 0 = untouched, else shift right by this much
+static int8_t g_noise, g_roll;
+static uint8_t g_active;
+static uint32_t g_until, g_burst_left;
+
+static uint32_t rnd_next(void)
+{
+	rnd ^= rnd << 13;
+	rnd ^= rnd >> 17;
+	rnd ^= rnd << 5;
+	return rnd;
+}
+
+static uint32_t hash32(uint32_t x)
+{
+	x ^= x >> 16; x *= 0x7feb352dU;
+	x ^= x >> 15; x *= 0x846ca68bU;
+	x ^= x >> 16;
+	return x;
+}
+
+static int rd16(const uint8_t *p) { return (int16_t)(p[0] | (p[1] << 8)); }
+
+// sine of a (1/1024 turns), Q14
+static int fx_sin(int a)
+{
+	a &= 1023;
+	int i = a >> 2, f = a & 3;
+	return fx_sin_tab[i] + (((fx_sin_tab[i + 1] - fx_sin_tab[i]) * f) >> 2);
+}
+static int fx_cos(int a) { return fx_sin(a + 256); }
+
+// 2^(l/256) in Q16, l from about -12*256 to 12*256
+static uint32_t fx_exp2(int l)
+{
+	int ip = l >> 8, f = l & 255;
+	uint32_t m = fx_exp_tab[f >> 2];
+	m += ((fx_exp_tab[(f >> 2) + 1] - m) * (f & 3)) >> 2;
+	if (ip >= 0)
+		return ip > 14 ? 0x7fffffff : m << ip;
+	return -ip > 31 ? 0 : m >> -ip;
+}
+
+static const uint8_t *img(int i, int *w, int *h)
+{
+	const uint8_t *e = sc + 4 + i * 4;
+	*w = e[0];
+	*h = e[1];
+	return sc + (e[2] | (e[3] << 8));
+}
+
+static inline int pix(const uint8_t *d, int w, int x, int y)
+{
+	int n = y * w + x;
+	return (n & 1) ? (d[n >> 1] & 15) : (d[n >> 1] >> 4);
+}
+
+int fx_init(const uint8_t *scene, uint32_t len)
+{
+	sc = 0;
+	if (len < 4 || !scene[0] || !scene[1] || scene[0] > 8)
+		return -1;
+	uint32_t steps = 4 + scene[0] * 4, end = steps + scene[1] * STEP_SIZE;
+	if (end > len)
+		return -1;
+	for (int i = 0; i < scene[0]; i++) {
+		const uint8_t *e = scene + 4 + i * 4;
+		uint32_t off = e[2] | (e[3] << 8);
+		if (!e[0] || !e[1] || off < end || off + (e[0] * e[1] + 1) / 2 > len)
+			return -1;
+	}
+	for (int i = 0; i < scene[1]; i++) {
+		const uint8_t *s = scene + steps + i * STEP_SIZE;
+		if (s[0] > K_BURST || s[1] >= scene[0] || !(s[2] | s[3]))
+			return -1;
+	}
+	sc = scene;
+	nimg = scene[0];
+	nsteps = scene[1];
+	started = 0;
+	return 0;
+}
+
+/* The picture seen through the display: zoomed by 2^(ls/256), turned
+ * clockwise by ang, the display's middle at (px, py) quarter pixels from the
+ * picture's middle. Every LED is the average of n x n points. */
+static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
+		int32_t ic, int32_t is, int n, int gain, uint8_t *out);
+
+static void view(const uint8_t *d, int w, int h, int ls, int ang, int px, int py,
+		int gain, uint8_t *out)
+{
+	if (!ls && !(ang & 1023) && !px && !py && gain == 16 && w == FX_W && h == FX_H) {
+		// the picture as it is: no arithmetic needed
+		for (int i = 0; i < FX_W * FX_H; i++)
+			out[i] = pix(d, w, i, 0);
+		return;
+	}
+	uint32_t inv = fx_exp2(-ls); // picture pixels per LED, Q16
+	int n = inv > 0x14000 ? 4 : 2;
+	int c = fx_cos(ang), s = fx_sin(ang);
+	// one sub step along the display's x and y, in picture pixels Q16
+	int32_t ic = (int32_t)(((int64_t)inv * c) >> 14) / n;
+	int32_t is = (int32_t)(((int64_t)inv * s) >> 14) / n;
+	int32_t cu = (w << 15) + (px << 14), cv = (h << 15) + (py << 14);
+	view_points(d, w, h, cu, cv, ic, is, n, gain, out);
+}
+
+FX_RAM
+static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
+		int32_t ic, int32_t is, int n, int gain, uint8_t *out)
+{
+	int half = n * n / 2, sh = n == 4 ? 4 : 2; // n * n = 1 << sh
+	/* how far one LED reaches in the picture, with a pixel to spare: an LED
+	 * whose first point lies further outside than this stays dark unseen */
+	int32_t a_ic = ic < 0 ? -ic : ic, a_is = is < 0 ? -is : is;
+	int32_t reach = (a_ic + a_is) * n + 0x10000;
+	int32_t umax = ((int32_t)w << 16) + reach, vmax = ((int32_t)h << 16) + reach;
+
+	for (int y = 0; y < FX_H; y++) {
+		for (int x = 0; x < FX_W; x++) {
+			// sub steps from the display's middle to this LED's first point, times 2
+			int ax = (2 * x - FX_W) * n + 1, ay = (2 * y - FX_H) * n + 1;
+			int sum = 0;
+			int32_t u0 = cu + ((ax * ic + ay * is) >> 1);
+			int32_t v0 = cv + ((-ax * is + ay * ic) >> 1);
+			if (u0 < -reach || u0 > umax || v0 < -reach || v0 > vmax) {
+				out[y * FX_W + x] = 0;
+				continue;
+			}
+			for (int j = 0; j < n; j++) {
+				int32_t u = cu + ((ax * ic + (ay + 2 * j) * is) >> 1);
+				int32_t v = cv + ((-ax * is + (ay + 2 * j) * ic) >> 1);
+				for (int i = 0; i < n; i++) {
+					int iu = u >> 16, iv = v >> 16;
+					if (iu >= 0 && iu < w && iv >= 0 && iv < h)
+						sum += pix(d, w, iu, iv);
+					u += ic;
+					v -= is;
+				}
+			}
+			int l = ((gain == 16 ? sum : sum * gain >> 4) + half) >> sh;
+			if (!l && sum && gain > 16)
+				l = 1;
+			out[y * FX_W + x] = l > 15 ? 15 : l;
+		}
+	}
+}
+
+/* Every lit pixel of the picture flies off on its own straight line and
+ * fades; where each one goes follows from its number and the seed alone. */
+static void burst(const uint8_t *d, int w, int h, uint32_t t, uint32_t dur, uint8_t *out)
+{
+	int ox = (FX_W - w) / 2, oy = (FX_H - h) / 2;
+
+	memset(out, 0, FX_W * FX_H);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			int l = pix(d, w, x, y);
+			if (!l)
+				continue;
+			uint32_t hsh = hash32(burst_seed + y * w + x);
+			int a = hsh & 1023;
+			int speed = 5 + ((hsh >> 10) & 31);              // LEDs a second
+			uint32_t life = dur / 2 + ((hsh >> 15) % (dur / 2 + 1));
+			if (t >= life)
+				continue;
+			// a short glow before they leave
+			uint32_t fly = t > 120 ? t - 120 : 0;
+			int32_t dist = (int32_t)(speed * fly) * 66;      // Q16 LEDs: 65536 / 1000
+			// half speed up and down: the display is only 11 LEDs high
+			int nx = ox + x + (int)(((((int64_t)dist * fx_cos(a)) >> 14) + 0x8000) >> 16);
+			int ny = oy + y + (int)(((((int64_t)dist * fx_sin(a)) >> 15) + 0x8000) >> 16);
+			if (nx < 0 || nx >= FX_W || ny < 0 || ny >= FX_H)
+				continue;
+			int b = l - (int)(l * t / life);
+			if (b < 1)
+				b = 1;
+			if (out[ny * FX_W + nx] < b)
+				out[ny * FX_W + nx] = b;
+		}
+	}
+}
+
+/* Like a bad signal on a picture tube: for a moment some rows jump
+ * sideways, a pair tears, one goes weak or turns to noise, the picture
+ * slips a line. Short bursts, clean picture in between. */
+static void glitch(int strength, uint32_t now, uint8_t *out)
+{
+	if (now >= g_until) {
+		if (g_burst_left) {
+			g_burst_left--;
+			g_active = 1;
+			g_until = now + 50 + rnd_next() % 50;
+			memset(g_shift, 0, sizeof(g_shift));
+			memset(g_dim, 0, sizeof(g_dim));
+			int k = 1 + rnd_next() % strength;
+			for (int b = 0; b < k; b++) {
+				int top = rnd_next() % FX_H;
+				int dx = 2 + rnd_next() % (2 + 2 * k);
+				if (rnd_next() & 1)
+					dx = -dx;
+				g_shift[top] = dx;
+				if (top + 1 < FX_H && (rnd_next() & 1))
+					g_shift[top + 1] = dx;
+			}
+			for (int y = 0; y < FX_H; y++) {
+				if ((int)(rnd_next() % 100) < 4 * k)
+					g_shift[y] += (int)(rnd_next() & 2) - 1;
+				if ((int)(rnd_next() % 100) < 5 * k)
+					g_dim[y] = 1 + (rnd_next() & 1);
+			}
+			g_noise = k >= 2 ? (int)(rnd_next() % FX_H) : -1;
+			g_roll = (k == 3 && (rnd_next() & 1)) ? (int)(rnd_next() & 2) - 1 : 0;
+		} else if (g_active) { // clean again for a while
+			g_active = 0;
+			g_until = now + 120 + rnd_next() % 280;
+		} else {
+			g_burst_left = 2 + rnd_next() % 3;
+		}
+	}
+	if (!g_active)
+		return;
+
+	/* in place, to save RAM: rows are done in the order in which each one's
+	 * source row is still untouched; the row that wraps around is kept */
+	static uint8_t row[FX_W], wrap[FX_W];
+	int up = g_roll >= 0; // source is the same row or the one below: go downwards
+	memcpy(wrap, out + (up ? 0 : FX_H - 1) * FX_W, FX_W);
+	for (int k = 0; k < FX_H; k++) {
+		int y = up ? k : FX_H - 1 - k;
+		int sy = y + g_roll;
+		const uint8_t *s = (sy < 0 || sy >= FX_H) ? wrap : out + sy * FX_W;
+		for (int x = 0; x < FX_W; x++) {
+			int sx = x - g_shift[y];
+			int v = (sx >= 0 && sx < FX_W) ? s[sx] : 0;
+			if (y == g_noise) {
+				uint32_t r = rnd_next() % 5;
+				v = r < 2 ? 0 : r == 2 ? 3 : r == 3 ? 8 : 15;
+			}
+			row[x] = v >> g_dim[y];
+		}
+		memcpy(out + y * FX_W, row, FX_W);
+	}
+}
+
+void fx_frame(uint32_t now, uint8_t *out)
+{
+	memset(out, 0, FX_W * FX_H);
+	if (!sc)
+		return;
+	if (!started) {
+		started = 1;
+		cur = 0;
+		t0 = now;
+		burst_seed = rnd_next();
+		g_until = 0;
+		g_active = 0;
+		g_burst_left = 0;
+	}
+	const uint8_t *st;
+	uint32_t dur;
+	for (;;) { // the step that "now" falls in
+		st = sc + 4 + nimg * 4 + cur * STEP_SIZE;
+		dur = st[2] | (st[3] << 8);
+		if (now - t0 < dur)
+			break;
+		t0 += dur;
+		if (++cur >= nsteps)
+			cur = 0;
+		burst_seed = rnd_next();
+		g_until = 0;
+		g_active = 0;
+		g_burst_left = 0;
+	}
+	uint32_t t = now - t0;
+	int w, h;
+	const uint8_t *d = img(st[1], &w, &h);
+
+	if (st[0] == K_BURST) {
+		burst(d, w, h, t, dur, out);
+	} else if (st[0] == K_VIEW) {
+		int u = (int)((t << 12) / dur); // 0..4095
+		int ls = rd16(st + 4) + (((rd16(st + 6) - rd16(st + 4)) * u) >> 12);
+		int ang = rd16(st + 8) + (((rd16(st + 10) - rd16(st + 8)) * u) >> 12);
+		int px = 0, py = 0;
+		if (st[14]) {
+			int lap = (u * st[14]) >> 2; // 1/1024 turns along the figure 8
+			px = -((st[12] * fx_cos(lap)) >> 14);
+			py = (st[13] * fx_sin(2 * lap)) >> 14;
+			ang += (st[16] * 4 * fx_cos(2 * lap)) >> 14;
+		}
+		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, out);
+		if (st[17])
+			glitch(st[17] > 3 ? 3 : st[17], now, out);
+	}
+}
