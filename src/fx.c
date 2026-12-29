@@ -577,11 +577,18 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int c = fx_cos((int)(((uint64_t)t * 512 * n) / dur)); // one half turn per bounce
 		if (c < 0)
 			c = -c;
-		int near = h, far = FX_W * 8 - 2 * h; // at the meeting their corners just pass into each other
+		// at the meeting their corners just pass into each other
+		int three = st[17] == 3; // a third cube stands in the middle and is hit from both sides
+		int near = three ? 2 * h : h, far = FX_W * 8 - 2 * h;
 		int cx = near + (((far - near) * c) >> 14);
 		int a = (int)(t * sp >> 5); // 1/1024 turns: a quarter turn a second at sp = 8
 		cube(out, -cx, a * 3 / 2, a * 2, a / 2, h, level);
 		cube(out, cx, 300 - a * 2, 100 - a * 3 / 2, a * 2 / 3, h, level);
+		if (three) {
+			// it swells for a moment when it is hit
+			int hit = c < 4096 ? 4096 - c : 0; // 0..4096
+			cube(out, 0, 150 + a, 400 - a * 5 / 4, -a, h + ((h * hit) >> 14), level);
+		}
 	}
 	if (st[0] == K_TUNNEL) {
 		int16_t ls[8], lc[8];

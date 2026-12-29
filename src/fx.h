@@ -27,7 +27,8 @@
  *        and 19),
  *        6 two cubes of wire that meet and bounce back (12 = half an
  *        edge in 1/16 LED, 13 = brightness, 14 = number of meetings,
- *        16 = speed of turning, 8 = normal; and 19)
+ *        16 = speed of turning, 8 = normal, 17 = 3: a third cube stands
+ *        in the middle and is hit from both sides; and 19)
  *     1  picture
  *     2  duration in ms (16 bit)
  *     4  zoom at the start, 6 at the end: log2(zoom) * 256, signed 16 bit
