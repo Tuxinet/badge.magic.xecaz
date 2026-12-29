@@ -20,7 +20,11 @@
  *        each other; uses 12 = ring width in half LEDs, 13 = brightness
  *        0..15, 14 = laps of the rings' middles, and 19),
  *        4 plasma (12 = size of the waves, 8 = normal; 13 = brightness
- *        0..15; 14 = speed, 8 = normal; and 19)
+ *        0..15; 14 = speed, 8 = normal; and 19),
+ *        5 tunnel with chequered walls (12 = half the number of squares
+ *        around, 13 = brightness, 14 = speed of the flight, 8 = normal,
+ *        16 = turning of the walls, signed, 17 = laps of the far end;
+ *        and 19)
  *     1  picture
  *     2  duration in ms (16 bit)
  *     4  zoom at the start, 6 at the end: log2(zoom) * 256, signed 16 bit

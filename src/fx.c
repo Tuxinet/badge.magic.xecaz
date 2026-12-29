@@ -13,7 +13,7 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
@@ -88,7 +88,7 @@ static inline int pix(const uint8_t *d, int w, int x, int y)
 int fx_init(const uint8_t *scene, uint32_t len)
 {
 	sc = 0;
-	if (len < 4 || !scene[0] || !scene[1] || scene[0] > 8)
+	if (len < 4 || !scene[1] || scene[0] > 8) // a scene may be without pictures
 		return -1;
 	uint32_t steps = 4 + scene[0] * 4, end = steps + scene[1] * STEP_SIZE;
 	if (end > len)
@@ -101,9 +101,11 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_PLASMA || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_TUNNEL || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
-		if (s[15] & F_TILE) { // repeating needs sides that are powers of two
+		if ((s[0] == K_VIEW || s[0] == K_BURST) && s[1] >= scene[0])
+			return -1;
+		if (s[0] == K_VIEW && (s[15] & F_TILE)) { // repeating needs sides that are powers of two
 			const uint8_t *e = scene + 4 + s[1] * 4;
 			if ((e[0] & (e[0] - 1)) || (e[1] & (e[1] - 1)))
 				return -1;
@@ -247,6 +249,43 @@ static void moire_points(int c1x, int c1y, int c2x, int c2y, int recip, int leve
 			d = 2 * (sx - c2x) + 1;
 			v01 += d; r01 = root_near(r01, v01);
 			v11 += d; r11 = root_near(r11, v11);
+		}
+	}
+}
+
+/* A tunnel with chequered walls, seen from inside, its far end at (cx, cy)
+ * quarter LEDs. Rings: thr[] holds the squared radius of each ring's edge,
+ * rising, and lev[n] the light of the squares between edge n - 1 and edge
+ * n (far away is dark). Around: a point's square follows from the side of
+ * each of nl lines through the far end it is on. No roots, no division.
+ * Every LED is the average of 2 x 2 points. */
+#define TUNNEL_RINGS (16)
+FX_RAM
+static void tunnel_points(int cx, int cy, const uint32_t *thr, const uint8_t *lev,
+		int nr, uint32_t par0, const int16_t *ls, const int16_t *lc, int nl,
+		uint8_t *out)
+{
+	for (int y = 0; y < FX_H; y++) {
+		int dy0 = 4 * y + 1 - cy, dy1 = dy0 + 2, dx = 1 - cx;
+		int sum = 0;
+		for (int sx = 0; sx < 2 * FX_W; sx++) {
+			for (int j = 0; j < 2; j++) {
+				int dy = j ? dy1 : dy0;
+				uint32_t v = dx * dx + dy * dy, par = par0;
+				int n = 0;
+				while (n < nr && thr[n] <= v)
+					n++;
+				par += n;
+				for (int l = 0; l < nl; l++)
+					par ^= (uint32_t)(dx * ls[l] - dy * lc[l]) >> 31;
+				if (par & 1)
+					sum += lev[n];
+			}
+			if (sx & 1) {
+				out[y * FX_W + (sx >> 1)] = (sum + 2) >> 2;
+				sum = 0;
+			}
+			dx += 2; // half an LED to the right
 		}
 	}
 }
@@ -439,6 +478,38 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int wd = st[12] ? st[12] : 6;
 		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
 	}
+	if (st[0] == K_TUNNEL) {
+		int16_t ls[8], lc[8];
+		uint32_t thr[TUNNEL_RINGS];
+		uint8_t lev[TUNNEL_RINGS + 1];
+		int nl = st[12] ? (st[12] > 8 ? 8 : st[12]) : 6;
+		int level = st[13] > 15 ? 15 : st[13];
+		int sp = st[14] ? st[14] : 8, tw = (int8_t)st[16];
+		int rot = (int)((int32_t)t * tw >> 7); // the walls turn
+		for (int l = 0; l < nl; l++) {
+			ls[l] = fx_sin(rot + l * 512 / nl);
+			lc[l] = fx_cos(rot + l * 512 / nl);
+		}
+		/* each ring is wider than the one inside it by the same factor,
+		 * chosen so that the squares are as deep as they are wide:
+		 * log2(factor) * 256 = 1160 / nl. They move outwards: flying in. */
+		int step = 1160 / nl;
+		uint32_t ph = t * sp >> 4; // 256 = one ring
+		int nr = 0;
+		for (; nr < TUNNEL_RINGS; nr++) {
+			int lg = (int)(((nr * 256 + (ph & 255)) * step) >> 8); // log2(radius) * 256
+			if (lg >= 7 * 256 + 128) // beyond the display from anywhere on it
+				break;
+			uint32_t r = fx_exp2(lg) >> 16; // quarter LEDs
+			thr[nr] = fx_exp2(2 * lg) >> 16;
+			lev[nr] = r >= 32 ? level : (int)(r * level) >> 5; // full light 8 LEDs out
+		}
+		lev[nr] = level;
+		// the far end wanders in a lying figure 8, st[17] times
+		int a = (int)(((uint64_t)t << 10) / dur) * (st[17] ? st[17] : 1);
+		tunnel_points(2 * FX_W + ((48 * fx_cos(a)) >> 14), 2 * FX_H + ((10 * fx_sin(2 * a)) >> 14),
+				thr, lev, nr, ph >> 8, ls, lc, nl, out);
+	}
 	if (st[0] == K_PLASMA) {
 		int sp = st[14] ? st[14] : 8; // speed, 8 = normal
 		int32_t ph[4] = { (int32_t)(t * sp >> 5), -(int32_t)(t * sp * 3 >> 7),
@@ -447,7 +518,7 @@ void fx_frame(uint32_t now, uint8_t *out)
 		plasma_points(ph, st[12] ? st[12] : 8, FX_W + ((36 * fx_cos(a)) >> 14),
 				FX_H + ((16 * fx_sin(a + a / 2)) >> 14), st[13] > 15 ? 15 : st[13], out);
 	}
-	if (st[19] && (st[15] & F_SCROLL) && (st[0] == K_PLASMA || st[0] == K_MOIRE)) {
+	if (st[19] && (st[15] & F_SCROLL) && (st[0] == K_PLASMA || st[0] == K_MOIRE || st[0] == K_TUNNEL)) {
 		/* the top picture runs through from right to left, in steps of
 		 * 1/16 LED: after "wait" ms its first column enters on the right,
 		 * "tail" ms before the end its last one has left on the left */
