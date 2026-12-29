@@ -655,6 +655,7 @@ void fx_frame(uint32_t now, uint8_t *out)
 		 * chosen so that the squares are as deep as they are wide:
 		 * log2(factor) * 256 = 1160 / nl. They move outwards: flying in. */
 		int step = 1160 / nl;
+		int full = (st[18] ? st[18] : 16) * 2; // quarter LEDs
 		uint32_t ph = t * sp >> 4; // 256 = one ring
 		int nr = 0;
 		for (; nr < TUNNEL_RINGS; nr++) {
@@ -663,7 +664,8 @@ void fx_frame(uint32_t now, uint8_t *out)
 				break;
 			uint32_t r = fx_exp2(lg) >> 16; // quarter LEDs
 			thr[nr] = fx_exp2(2 * lg) >> 16;
-			lev[nr] = r >= 32 ? level : (int)(r * level) >> 5; // full light 8 LEDs out
+			// darker the further in: full light only st[18] half LEDs out
+			lev[nr] = (int)r >= full ? level : (int)(r * level) / full;
 			/* a ring's middle: at the far end while it is small, at the
 			 * display's middle once it is 24 LEDs across (lg = 6.5 * 256);
 			 * in between along a curve that leaves the far end gently */

@@ -23,7 +23,8 @@
  *        0..15; 14 = speed, 8 = normal; and 19),
  *        5 tunnel with chequered walls (12 = half the number of squares
  *        around, 13 = brightness, 14 = speed of the flight, 8 = normal,
- *        16 = turning of the walls, signed, 17 = laps of the far end;
+ *        16 = turning of the walls, signed, 17 = laps of the far end,
+ *        18 = how far out (half LEDs) the walls reach full light;
  *        and 19),
  *        6 two cubes of wire that meet and bounce back (12 = half an
  *        edge in 1/16 LED, 13 = brightness, 14 = number of meetings,
