@@ -1,6 +1,6 @@
 #include "CH58x_common.h"
 #include "CH58x_sys.h"
-#include "CH58xBLE_LIB.h"
+#include "sched.h"
 
 #include "leddrv.h"
 #include "button.h"
@@ -17,9 +17,6 @@
 #include "data.h"
 #include "config.h"
 #include "debug.h"
-
-#include "ble/setup.h"
-#include "ble/profile.h"
 
 #include "usb/usb.h"
 #include "legacyctrl.h"
@@ -171,15 +168,6 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 {
 	static int marque_step, flash_step;
 
-	if(events & SYS_EVENT_MSG) {
-		uint8 *pMsg = tmos_msg_receive(common_taskid);
-		if(pMsg != NULL)
-		{
-			tmos_msg_deallocate(pMsg);
-		}
-		return (events ^ SYS_EVENT_MSG);
-	}
-
 	if (events & GREY_NEXT) {
 		if (grey_playing)
 			grey_play_step();
@@ -255,35 +243,12 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 		return events ^ ANI_FLASH;
 	}
 
-	if (events & BLE_NEXT_STEP) {
-		ani_xbm_next_frame(&bluetooth, fb, 10, 0);
-
-		return events ^ BLE_NEXT_STEP;
-	}
-	
 	if (events & BLE_OFF_DONE) {
 		back_to_normal();
 		return events ^ BLE_OFF_DONE;
 	}
 
 	return 0;
-}
-
-void ble_setup()
-{
-	ble_hardwareInit();
-	tmos_clockInit();
-
-	peripheral_init();
-
-	if (! badge_cfg.ble_always_on) {
-		ble_disable_advertise();
-	}
-
-	devInfo_registerService();
-	legacy_registerService();
-	batt_registerService();
-	ng_registerService();
 }
 
 static void spawn_tasks()
@@ -297,31 +262,16 @@ static void spawn_tasks()
 	tmos_start_task(common_taskid, ANI_NEXT_STEP, 500000 / 625);
 }
 
-static void start_ble_animation()
-{
-	tmos_stop_task(common_taskid, ANI_NEXT_STEP);
-	tmos_stop_task(common_taskid, ANI_MARQUE);
-	tmos_stop_task(common_taskid, ANI_FLASH);
-	memset(fb, 0, sizeof(fb));
-
-	tmos_start_reload_task(common_taskid, BLE_NEXT_STEP, 500000 / 625);
-}
-
 static void start_normal_animation()
 {
 	tmos_start_reload_task(common_taskid, ANI_MARQUE, ANI_MARQUE_SPEED_T / 625);
 	tmos_start_reload_task(common_taskid, ANI_FLASH, ANI_FLASH_SPEED_T / 625);
 	tmos_start_task(common_taskid, ANI_NEXT_STEP, 500000 / 625);
-	tmos_stop_task(common_taskid, BLE_NEXT_STEP);
 }
 
 static void resume_from_streaming()
 {
-	if (badge_cfg.ble_always_on) {
-		start_normal_animation();
-	} else {
-		start_ble_animation();
-	}
+	start_normal_animation();
 }
 
 static void stop_all_animation()
@@ -329,7 +279,6 @@ static void stop_all_animation()
 	tmos_stop_task(common_taskid, ANI_NEXT_STEP);
 	tmos_stop_task(common_taskid, ANI_MARQUE);
 	tmos_stop_task(common_taskid, ANI_FLASH);
-	tmos_stop_task(common_taskid, BLE_NEXT_STEP);
 	tmos_stop_task(common_taskid, GREY_NEXT);
 	grey_playing = 0;
 	grey_fx = 0;
@@ -379,8 +328,6 @@ void grey_off()
 	streaming_enabled = 0;
 	if (mode == NORMAL)
 		start_normal_animation();
-	else if (mode == DOWNLOAD)
-		start_ble_animation();
 }
 
 /* levels packed 4 bits each (high half of a byte first), column by column,
@@ -954,7 +901,7 @@ void reload_bmlist()
 
 /* There is no menu any more (2026-12-29). The keys:
  *   KEY1 short  speed readout while a scene plays
- *   KEY1 long   Bluetooth on (again: back to the display)
+ *   KEY1 long   nothing (Bluetooth was taken out 2026-12-29)
  *   KEY2 short  next message, when 1-bit messages play
  *   KEY2 long   off; KEY1 wakes the badge */
 static void power_off()
@@ -964,37 +911,11 @@ static void power_off()
 	poweroff();
 }
 
-static void bt_pairing_bypass()
-{
-	legacy_bypass_auth();       // skip auth for this session
-	btn_onLongPress(KEY1, back_to_normal);
-	start_ble_animation();      // drop PIN display, show BT animation
-}
-
-static void ble_mode()
-{
-	stop_all_animation();
-	mode = DOWNLOAD;
-	btn_onOnePress(KEY2, NULL);
-	btn_onLongPress(KEY2, back_to_normal);
-	if (badge_cfg.ble_security) {
-		uint16_t auth_code = tmos_rand() % 10000;
-		legacy_set_auth_code(auth_code);
-		ble_enable_advertise();
-		btn_onLongPress(KEY1, bt_pairing_bypass);
-		disp_auth_code(auth_code);
-	} else {
-		ble_enable_advertise();
-		start_ble_animation();
-		btn_onLongPress(KEY1, back_to_normal);
-	}
-}
-
 static void mode_setup_normal()
 {
 	btn_onOnePress(KEY1, NULL);
 	btn_onOnePress(KEY2, bm_transition);
-	btn_onLongPress(KEY1, ble_mode);
+	btn_onLongPress(KEY1, NULL);
 	btn_onLongPress(KEY2, power_off);
 	reload_bmlist();
 	if (!grey_play_start()) // a scene or stored pictures come first
@@ -1004,17 +925,8 @@ static void mode_setup_normal()
 static void back_to_normal()
 {
 	stop_all_animation();
-	if (!badge_cfg.ble_always_on)
-		ble_disable_advertise();
 	mode = NORMAL;
 	mode_setup_normal();
-}
-
-static void disp_ble_off()
-{
-    memset(fb, 0, sizeof(fb));
-    fb_puts_small("BLUETOOTH", 9, 4, 0);
-    fb_puts_small("OFF", 3, 4, 6);
 }
 
 void handle_after_rx()
@@ -1023,8 +935,7 @@ void handle_after_rx()
         SYS_ResetExecute();
     } else {
         stop_all_animation();
-        disp_ble_off();
-        tmos_start_task(common_taskid, BLE_OFF_DONE, 1500000 / 625);  
+        tmos_start_task(common_taskid, BLE_OFF_DONE, 100000 / 625); // then show what came
     }
 }
 
@@ -1067,7 +978,7 @@ int main()
 
 	load_bmlist();
 
-	ble_setup();
+	sched_init();
 
 	spawn_tasks();
 	btn_init_task();

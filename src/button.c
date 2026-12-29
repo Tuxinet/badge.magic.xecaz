@@ -1,4 +1,5 @@
-#include "CH58xBLE_LIB.h"
+#include "CH58x_common.h"
+#include "sched.h"
 #include "button.h"
 #include <stdbool.h>
 
@@ -72,15 +73,6 @@ void btn_tick(void)
 
 static uint16_t btn_task(tmosTaskID id, uint16_t events)
 {
-
-	if(events & SYS_EVENT_MSG) {
-		uint8 *pMsg = tmos_msg_receive(button_task_id);
-		if(pMsg != NULL)
-		{
-			tmos_msg_deallocate(pMsg);
-		}
-		return (events ^ SYS_EVENT_MSG);
-	}
 
 	if (events & BTN_PRESS) {
 		btn_tick();

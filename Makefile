@@ -64,20 +64,14 @@ CH5xx_ble_firmware_library/StdPeriphDriver/CH58x_spi1.c \
 CH5xx_ble_firmware_library/RVMSIS/core_riscv.c \
 src/main.c \
 src/fx.c \
+src/sched.c \
 src/debug.c \
 src/leddrv.c \
 src/button.c \
 src/bmlist.c \
-src/ble/profile/legacy.c \
-src/ble/profile/batt.c \
-src/ble/profile/devinfo.c \
-src/ble/profile/ng.c \
 src/config.c \
 src/legacyctrl.c \
 src/util/crc.c \
-src/ngctrl.c \
-src/ble/setup.c \
-src/ble/peripheral.c \
 src/data.c \
 src/usb/utils.c \
 src/usb/setup.c \
@@ -140,7 +134,6 @@ C_INCLUDES =  \
 -ICH5xx_ble_firmware_library/StdPeriphDriver/inc \
 -ICH5xx_ble_firmware_library/RVMSIS \
 -ICH5xx_ble_firmware_library/Core \
--ICH5xx_ble_firmware_library/BLE \
 
 # compile gcc flags
 ASFLAGS = $(MCU) $(AS_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections
@@ -182,7 +175,6 @@ LDSCRIPT = CH5xx_ble_firmware_library/Ld/Link.ld
 # libraries
 LIBS = -lc -lm -lnosys \
 	./CH5xx_ble_firmware_library/StdPeriphDriver/libISP583.a \
-	./CH5xx_ble_firmware_library/BLE/LIBCH58xBLE.a \
 
 LIBDIR = 
 LDFLAGS = $(MCU) -mno-save-restore -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wunused -Wuninitialized -T $(LDSCRIPT) -nostartfiles -Xlinker --gc-sections -Wl,-Map=$(BUILD_DIR)/$(TARGET).map --specs=nano.specs $(LIBS)
