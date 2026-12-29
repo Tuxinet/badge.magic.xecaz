@@ -683,6 +683,17 @@ void fx_frame(uint32_t now, uint8_t *out)
 		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 0, out);
 		if (st[15] & F_TWIN) // once more, turned (and flying) the other way, on top
 			view(d, w, h, ls, -ang, (st[15] & F_CROSS) ? -px : px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 1, out);
+		if (st[15] & F_CROSS) {
+			/* a trail: st[16] fainter ones behind each, st[13] quarter
+			 * pixels apart, the last the faintest */
+			int n = st[16] > 4 ? 4 : st[16], g0 = st[18] ? st[18] : 16;
+			for (int k = 1; k <= n; k++) {
+				int g = (g0 * (n + 1 - k)) / (3 * (n + 1)), pk = px + k * st[13];
+				view(d, w, h, ls, ang, pk, py, g, 0, 1, out);
+				if (st[15] & F_TWIN)
+					view(d, w, h, ls, -ang, -pk, py, g, 0, 1, out);
+			}
+		}
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
 	}
