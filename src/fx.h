@@ -41,7 +41,9 @@
  *        8 the picture (1) swings like a door about the upright line
  *        through its middle, in perspective (12 = furthest angle in
  *        1/1024 turns, 13 = the viewer's distance in LEDs, 14 = number of
- *        swings to and fro, 16 = size, 64 = life size, 18 and 19),
+ *        swings to and fro, 16 = size, 64 = life size, 17 = 1: the door
+ *        lies down, hung on the middle line from left to right; 18 and
+ *        19),
  *        9 the picture (1), a line of text, runs through from right to
  *        left riding on a wave (12 = height of the wave in 1/16 LED,
  *        13 = its length in LEDs, 14 = its speed, 8 = normal, 16 = size,

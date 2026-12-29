@@ -236,6 +236,46 @@ static void hinge_points(const uint8_t *d, int w, int h, const int16_t *us,
 	}
 }
 
+/* The same door lying down: it hangs on the display's middle line from
+ * left to right. For each of the 2 * FX_H half LED rows: vs = which row of
+ * the picture it looks at (1/16 pixel, below 0: none), ks = how many pixels
+ * one LED covers sideways there (Q8); for each LED row sh = its light.
+ * Every LED is the average of 2 x 2 points, each taken between two pixels
+ * one above the other. */
+FX_RAM
+static void hinge_rows(const uint8_t *d, int w, int h, const int16_t *vs,
+		const int16_t *ks, const uint8_t *sh, uint8_t *out)
+{
+	for (int y = 0; y < FX_H; y++) {
+		int iv[2], fv[2], kk[2];
+		for (int j = 0; j < 2; j++) {
+			int v = vs[2 * y + j];
+			iv[j] = v < 0 ? -1 : v >> 4;
+			fv[j] = v & 15;
+			if (iv[j] >= h)
+				iv[j] = -1;
+			kk[j] = ks[2 * y + j];
+		}
+		for (int x = 0; x < FX_W; x++) {
+			int sum = 0;
+			for (int k = 0; k < 4; k++) {
+				int j = k >> 1;
+				if (iv[j] < 0)
+					continue;
+				int dx = 4 * x + 2 * (k & 1) + 1 - 2 * FX_W; // quarter LEDs from the middle
+				int iu = (w * 128 + ((dx * kk[j]) >> 2)) >> 8;
+				if (iu >= 0 && iu < w) {
+					sum += pix(d, w, iu, iv[j]) * (16 - fv[j]);
+					if (iv[j] + 1 < h)
+						sum += pix(d, w, iu, iv[j] + 1) * fv[j];
+				}
+			}
+			int l = (sum * sh[y] + 512) >> 10;
+			out[y * FX_W + x] = l > 15 ? 15 : l;
+		}
+	}
+}
+
 /* Whole root of v. */
 static inline __attribute__((always_inline)) uint32_t root(uint32_t v)
 {
@@ -664,6 +704,30 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int zq = st[16] ? st[16] : 48, gain = st[18] ? st[18] : 16;
 		int th = (amax * fx_sin((int)((t * 1024 * (st[14] ? st[14] : 2)) / dur))) >> 14;
 		int sn = fx_sin(th), cs = fx_cos(th);
+		if (st[17]) { // lying down: first the top comes towards the viewer, then the bottom
+			for (int sy = 0; sy < 2 * FX_H; sy++) {
+				int ys = 2 * sy + 1 - 2 * FX_H;
+				int den = (dq * cs - ys * sn) >> 6;
+				us[sy] = -1;
+				ks[sy] = 0;
+				int k = 256;
+				if (den > 0) {
+					int v = (ys * dq * 256) / den;
+					k = ((dq + ((v * sn) >> 14)) * 256) / dq;
+					int pv = h * 8 + (v * 256) / zq;
+					if (v > -2000 && v < 2000 && pv >= 0 && pv < 32000 && k > 0 && k < 2048) {
+						us[sy] = pv;
+						ks[sy] = (k * 64) / zq;
+					}
+				}
+				if (sy & 1) {
+					int l = 13 - (((k - 256) * 24) >> 8);
+					l = l < 3 ? 3 : l > 16 ? 16 : l;
+					sh[sy >> 1] = (l * gain) >> 4;
+				}
+			}
+			hinge_rows(d, w, h, us, ks, sh, out);
+		} else {
 		for (int sx = 0; sx < 2 * FX_W; sx++) {
 			int xs = 2 * sx + 1 - 2 * FX_W; // quarter LEDs from the middle
 			int den = (dq * cs - xs * sn) >> 6; // Q8
@@ -686,6 +750,7 @@ void fx_frame(uint32_t now, uint8_t *out)
 			}
 		}
 		hinge_points(d, w, h, us, ks, 0, sh, out);
+		}
 	}
 	if (st[0] == K_SINE) {
 		/* the picture (a line of text) runs through from right to left
