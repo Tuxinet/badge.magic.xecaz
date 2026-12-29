@@ -441,6 +441,32 @@ static int grey_play_start()
 	return 1;
 }
 
+/* Levels (row by row) into the bit planes the display interrupt shows.
+ * From RAM: in the flash this loop took about as long as drawing a
+ * picture (found 2026-12-29: 8 ms of drawing, but 16 ms from picture to
+ * picture). */
+__HIGH_CODE
+__attribute__((noinline, optimize("O2", "no-tree-loop-distribute-patterns")))
+static void grey_pack(const uint8_t *lv, volatile uint16_t (*dst)[LED_COLS])
+{
+	for (int c = 0; c < LED_COLS; c++) {
+		uint32_t p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+		const uint8_t *q = lv + c;
+		for (int row = 0; row < LED_ROWS; row++) {
+			uint32_t l = *q;
+			q += FX_W;
+			p0 |= (l & 1) << row;
+			p1 |= ((l >> 1) & 1) << row;
+			p2 |= ((l >> 2) & 1) << row;
+			p3 |= ((l >> 3) & 1) << row;
+		}
+		dst[0][c] = p0;
+		dst[1][c] = p1;
+		dst[2][c] = p2;
+		dst[3][c] = p3;
+	}
+}
+
 static void grey_play_step()
 {
 	static uint8_t pic[GREY_PIC_SIZE];
@@ -462,9 +488,6 @@ static void grey_play_step()
 
 		fx_frame(now / 8 * 5, lv);
 
-		uint32_t took = (R32_RTC_CNT_32K - c0) & 0xffff;
-		if (took > worst)
-			worst = took;
 		frames++;
 		if (now - sec_start >= 1600) {
 			fx_fps = frames > 99 ? 99 : frames;
@@ -483,16 +506,11 @@ static void grey_play_step()
 						if ((font3x5[txt[k] - ' '][i] >> row) & 1)
 							lv[(row + 1) * FX_W + 1 + k * 4 + i] = 15;
 		}
-		for (int c = 0; c < LED_COLS; c++) {
-			uint16_t pl[GREY_PLANES] = {0};
-			for (int row = 0; row < LED_ROWS; row++) {
-				int l = lv[row * FX_W + c];
-				for (int p = 0; p < GREY_PLANES; p++)
-					pl[p] |= ((l >> p) & 1) << row;
-			}
-			for (int p = 0; p < GREY_PLANES; p++)
-				grey_fb[back][p][c] = pl[p];
-		}
+		grey_pack(lv, grey_fb[back]);
+		// drawing and packing together: what one picture costs
+		uint32_t took = (R32_RTC_CNT_32K - c0) & 0xffff;
+		if (took > worst)
+			worst = took;
 		if (grey_on) {
 			grey_swap = back + 1; // taken over by the display interrupt
 		} else {
