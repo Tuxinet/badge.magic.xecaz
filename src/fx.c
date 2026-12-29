@@ -665,7 +665,10 @@ void fx_frame(uint32_t now, uint8_t *out)
 			uint32_t r = fx_exp2(lg) >> 16; // quarter LEDs
 			thr[nr] = fx_exp2(2 * lg) >> 16;
 			// darker the further in: full light only st[18] half LEDs out
-			lev[nr] = (int)r >= full ? level : (int)(r * level) / full;
+			// st[1] = 2: with the square of the distance, so the middle is
+			// darker and the light rises faster towards the outside
+			lev[nr] = (int)r >= full ? level : st[1] == 2 ?
+					(int)(r * r * level) / (full * full) : (int)(r * level) / full;
 			/* a ring's middle: at the far end while it is small, at the
 			 * display's middle once it is 24 LEDs across (lg = 6.5 * 256);
 			 * in between along a curve that leaves the far end gently */
