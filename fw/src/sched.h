@@ -8,6 +8,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef BADGE_RADIO
+/* the radio needs WCH's library, and with it the real TMOS (see radio.c) */
+#include "CH58xBLE_LIB.h"
+void sched_init(void);
+#else
+
 typedef uint8_t tmosTaskID;
 typedef uint16_t tmosEvents;
 typedef tmosEvents (*pTaskEventHandlerFn)(tmosTaskID id, tmosEvents events);
@@ -30,5 +36,7 @@ void tmos_set_event(tmosTaskID id, tmosEvents ev); // also from interrupts
 void tmos_start_task(tmosTaskID id, tmosEvents ev, uint32_t ticks); // once
 void tmos_start_reload_task(tmosTaskID id, tmosEvents ev, uint32_t ticks); // again and again
 void tmos_stop_task(tmosTaskID id, tmosEvents ev);
+
+#endif
 
 #endif

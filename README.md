@@ -19,11 +19,28 @@ this at your own risk.
 - Firmware update over USB (`tools/fwupdate.py`, about 7 seconds), so the bootloader is only needed once.
 - Bluetooth, the menu, the clock and the games are gone. WCH's Bluetooth library also held the scheduler, so
   there is a small one of our own (`fw/src/sched.c`). The image is 45 KB instead of about 200 KB.
-- Keys: KEY1 short shows the speed ("FF MM": pictures in the last second, slowest picture in ms), KEY2 long
-  switches off, KEY1 wakes.
+- Keys: KEY1 short sets the brightness (four steps, remembered), KEY2 long switches off, KEY1 wakes.
 - KEY1 works on both wirings of these boards: the key pulling its pin (PA1) to the supply, or to ground as on
   newer boards (FOSSASIA issue #213, where KEY1 did nothing). The firmware finds out by itself which one it is
   on; `tools/keyprobe.py` shows what it found. Tested on one badge of each kind: speed readout, off and wake.
+
+## Badges that greet each other (optional)
+
+Built with `RADIO=1 tools/build-fw.sh` (output in `fw/build-radio/`), a badge that has been given a name sends it out
+in Bluetooth advertisements and listens for others. When it hears another badge, "Hi NAME!" scrolls over the scene.
+
+```
+python3 tools/peers.py /dev/hidrawN --name NAME    # store the name; the radio is on from now on
+python3 tools/peers.py /dev/hidrawN --watch 30     # which badges it hears, and how strongly
+python3 tools/peers.py /dev/hidrawN --no-name      # radio off again
+```
+
+- Anybody near can read the name, and can send made-up ones. Nobody can connect: the radio only ever shows a short
+  text, and scenes and firmware still come over USB alone.
+- Each badge is greeted once, and again after it was not heard for two minutes. Greetings show while a scene plays.
+- After a crash the badge starts with the radio off; switching it off and on tries again (`--crash` shows the record).
+- The image is about 206 KB of the 208 KB there is room for. Listening costs battery; how much was not measured.
+- This is new and was tested on two badges only. `tools/peerstest.c` tests the logic on a PC.
 
 ## Folders
 
@@ -32,6 +49,7 @@ this at your own risk.
 | `fw/` | the firmware (build with `make`, see below) |
 | `tools/fxscene.py` | scene script -> scene, preview on the PC, send to the badge |
 | `tools/fwupdate.py` | sends a firmware image to a badge that already runs this firmware |
+| `tools/peers.py` | names a badge and lists the badges it hears (radio build) |
 | `tools/build-fw.sh` | builds `fw/` inside a bubblewrap sandbox |
 | `tools/badge.py` | sends classic 1-bit messages ("wang" protocol), for stock and FOSSASIA firmware |
 | `tools/greystream.py`, `tools/logo_*.py` | older grey-level picture tools from before the engine |

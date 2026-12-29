@@ -58,7 +58,7 @@ void btn_tick(void)
 			// a key that does something ends a grey picture or animation;
 			// one without a function (KEY1 while playing) leaves it alone
 			if (i == KEY1 && grey_key1())
-				continue; // used for the engine's speed readout
+				continue; // it sets the brightness
 			if (i == KEY2 && grey_key2())
 				continue; // went on to the next stored animation
 			if (onePressHandler[i]) grey_off();

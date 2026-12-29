@@ -6,6 +6,9 @@
 #include "ngctrl.h"
 #include "CH58x_common.h"
 #include "usb/usb.h"
+#ifdef BADGE_RADIO
+#include "radio.h"
+#endif
 
 static uint16_t auth_code = 0;
 static uint8_t  authorized = 0;
@@ -160,6 +163,10 @@ int legacy_usb_rx(uint8_t *buf, uint16_t len)
 			return store_grey(buf + 4, len - 4) ? -1 : 0;
 		if (len > 4 && !memcmp(buf, "xupd", 4)) // a new firmware
 			return fw_update_cmd(buf + 4, len - 4) ? -1 : 0;
+#ifdef BADGE_RADIO
+		if (len > 4 && !memcmp(buf, "xpee", 4)) // badge to badge
+			return radio_usb_cmd(buf + 4, len - 4) ? -1 : 0;
+#endif
 		if (memcmp(buf, "wang", 5))
 			return -1;
 

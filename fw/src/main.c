@@ -21,6 +21,10 @@
 #include "usb/usb.h"
 #include "legacyctrl.h"
 #include "fx.h"
+#ifdef BADGE_RADIO
+#include "radio.h"
+#include "peers.h"
+#endif
 
 #define NEXT_STATE(v, min, max) \
 				(v)++; \
@@ -54,6 +58,14 @@ enum MODES {
 #define STOPWATCH_TICK  	(1 << 6)
 #define BLE_OFF_DONE 		(1 << 7)
 #define GREY_NEXT           (1 << 8) // next picture of the stored grey animation
+#define BRIGHT_SAVE         (1 << 9) // KEY1 left alone for a while: note the brightness
+
+/* Brightness, stepped through with KEY1: 3 = full. Grey pictures and scenes
+ * have their levels scaled; 1-bit messages use badge_cfg.led_brightness.
+ * Kept in a page of the data flash: 'B', grey step, 1-bit step. */
+#define BRIGHT_ADDR         (0x7300)
+static uint8_t grey_bright = 3;
+static uint8_t grey_lut[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 
 /* Stored grey animation, in the data flash between the legacy pictures
  * (offset 0, at most 8192 + 64 bytes) and the settings (near the end):
@@ -100,10 +112,6 @@ static uint8_t fx_ticks;  // time per picture of the scene playing, in system ti
 /* The engine's finished picture waits here (buffer number + 1) until the
  * display starts its next sweep, so no sweep shows half of two pictures. */
 volatile uint8_t grey_swap;
-/* How fast the engine draws, shown on the display while fx_stats is set
- * (KEY1 switches it): pictures in the last full second, and the longest
- * drawing time of that second in ms. */
-static uint8_t fx_stats, fx_fps, fx_ms_max;
 volatile int mode, is_play_sequentially = 1;
 
 __HIGH_CODE
@@ -117,6 +125,7 @@ static void mode_setup_normal();
 		R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR; \
 		R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN; \
 	} while (0)
+static void bright_save();
 static void grey_play_step();
 static int grey_play_start();
 static void back_to_normal();
@@ -167,6 +176,11 @@ void load_bmlist()
 static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 {
 	static int marque_step, flash_step;
+
+	if (events & BRIGHT_SAVE) {
+		bright_save();
+		return events ^ BRIGHT_SAVE;
+	}
 
 	if (events & GREY_NEXT) {
 		if (grey_playing)
@@ -301,13 +315,48 @@ uint8_t streaming_setting(uint8_t *params, uint16_t len)
 	return 0;
 }
 
-/* KEY1 pressed: while the effects engine draws, it switches the speed
- * readout on and off and the press is used up (1). */
+static void bright_apply()
+{
+	static const uint8_t top[4] = { 2, 4, 8, 15 };
+	int t = top[grey_bright & 3];
+
+	for (int l = 1; l < 16; l++) // what is lit stays lit, but for the faintest
+		grey_lut[l] = (l * t + 10) / 15;
+}
+
+static void bright_save()
+{
+	uint32_t w = 'B' | (grey_bright << 8) | ((badge_cfg.led_brightness & 3) << 16), old;
+
+	EEPROM_READ(BRIGHT_ADDR, &old, 4);
+	if (old == w)
+		return;
+	EEPROM_ERASE(BRIGHT_ADDR, EEPROM_PAGE_SIZE);
+	EEPROM_WRITE(BRIGHT_ADDR, &w, 4);
+}
+
+static void bright_load()
+{
+	uint32_t w;
+
+	EEPROM_READ(BRIGHT_ADDR, &w, 4);
+	if ((w & 0xff) == 'B') {
+		grey_bright = (w >> 8) & 3;
+		badge_cfg.led_brightness = (w >> 16) & 3;
+	}
+	bright_apply();
+}
+
+/* KEY1 pressed: one step darker, after the darkest full light again */
 int grey_key1()
 {
-	if (!grey_playing || !grey_fx)
-		return 0;
-	fx_stats = !fx_stats;
+	if (grey_on || grey_playing) {
+		grey_bright = (grey_bright + 3) & 3;
+		bright_apply();
+	} else {
+		badge_cfg.led_brightness = (badge_cfg.led_brightness + 3) & 3;
+	}
+	tmos_start_task(common_taskid, BRIGHT_SAVE, 3000000 / 625);
 	return 1;
 }
 
@@ -336,6 +385,7 @@ static void grey_unpack(int buf, int col, int pairs, const uint8_t *d)
 {
 	for (int n = 0; n < pairs * 2 * LED_ROWS; n++) {
 		int lvl = (n & 1) ? (d[n >> 1] & 0x0f) : (d[n >> 1] >> 4);
+		lvl = grey_lut[lvl];
 		int c = col + n / LED_ROWS, row = n % LED_ROWS;
 		for (int p = 0; p < GREY_PLANES; p++) {
 			uint16_t v = grey_fb[buf][p][c] & ~(1 << row);
@@ -400,7 +450,7 @@ static void grey_pack(const uint8_t *lv, volatile uint16_t (*dst)[LED_COLS])
 		uint32_t p0 = 0, p1 = 0, p2 = 0, p3 = 0;
 		const uint8_t *q = lv + c;
 		for (int row = 0; row < LED_ROWS; row++) {
-			uint32_t l = *q;
+			uint32_t l = grey_lut[*q];
 			q += FX_W;
 			p0 |= (l & 1) << row;
 			p1 |= ((l >> 1) & 1) << row;
@@ -421,7 +471,6 @@ static void grey_play_step()
 
 	if (grey_fx) {
 		static uint8_t lv[FX_W * FX_H];
-		static uint32_t sec_start, frames, worst;
 		uint32_t now = TMOS_GetSystemClock(); // ticks of 625 us
 
 		/* draw into the buffer that is neither on show nor waiting. The
@@ -431,33 +480,13 @@ static void grey_play_step()
 		back = 0;
 		while (back == shown || back + 1 == waiting)
 			back++;
-		uint32_t c0 = R32_RTC_CNT_32K;        // 1/32768 s
 
-		fx_frame(now / 8 * 5, lv);
+#ifdef BADGE_RADIO
+		if (!peers_draw(now / 8 * 5, lv)) // a greeting comes before the scene
+#endif
+			fx_frame(now / 8 * 5, lv);
 
-		frames++;
-		if (now - sec_start >= 1600) {
-			fx_fps = frames > 99 ? 99 : frames;
-			fx_ms_max = worst > 3200 ? 99 : (worst * 1000 + 16384) / 32768;
-			frames = worst = 0;
-			sec_start = now;
-		}
-		if (fx_stats) { // "FF MM" in the small font, on a dark strip
-			char txt[5] = { '0' + fx_fps / 10, '0' + fx_fps % 10, ' ',
-					'0' + fx_ms_max / 10, '0' + fx_ms_max % 10 };
-			for (int row = 0; row < 7; row++)
-				memset(lv + row * FX_W, 0, 21);
-			for (int k = 0; k < 5; k++)
-				for (int i = 0; i < 4; i++)
-					for (int row = 0; row < 5; row++)
-						if ((font3x5[txt[k] - ' '][i] >> row) & 1)
-							lv[(row + 1) * FX_W + 1 + k * 4 + i] = 15;
-		}
 		grey_pack(lv, grey_fb[back]);
-		// drawing and packing together: what one picture costs
-		uint32_t took = (R32_RTC_CNT_32K - c0) & 0xffff;
-		if (took > worst)
-			worst = took;
 		if (grey_on) {
 			grey_swap = back + 1; // taken over by the display interrupt
 		} else {
@@ -614,6 +643,9 @@ static uint8_t rom_area_op(int upd, int op, uint8_t *params, uint16_t len)
 			PFIC->IRER[0] = 0xffffffff;
 			PFIC->IRER[1] = 0xffffffff;
 			leds_releaseall();
+#ifdef BADGE_RADIO
+			radio_forget_crash();
+#endif
 			fw_apply((const volatile uint32_t *)(base + 8), n);
 		}
 		uint32_t n = params[1] | (params[2] << 8);
@@ -918,7 +950,7 @@ void reload_bmlist()
 
 
 /* There is no menu any more (2026-12-29). The keys:
- *   KEY1 short  speed readout while a scene plays
+ *   KEY1 short  brightness, four steps
  *   KEY1 long   nothing (Bluetooth was taken out 2026-12-29)
  *   KEY2 short  next message, when 1-bit messages play
  *   KEY2 long   off; KEY1 wakes the badge */
@@ -926,6 +958,10 @@ static void power_off()
 {
 	stop_all_animation();
 	mode = POWER_OFF;
+	bright_save();
+#ifdef BADGE_RADIO
+	radio_forget_crash();
+#endif
 	poweroff();
 }
 
@@ -987,6 +1023,7 @@ int main()
 	power_init();
 	disp_charging();
 	cfg_init();
+	bright_load();
 	xbm_t spl = {
 		.bits = &(badge_cfg.splash_bm_bits),
 		.w = badge_cfg.splash_bm_w,
@@ -1001,6 +1038,9 @@ int main()
 
 	spawn_tasks();
 	btn_init_task();
+#ifdef BADGE_RADIO
+	radio_init();
+#endif
 #if HW_KEY_COUNT == 4
 	auxbtn_init_task();
 #endif

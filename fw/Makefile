@@ -64,7 +64,6 @@ CH5xx_ble_firmware_library/StdPeriphDriver/CH58x_spi1.c \
 CH5xx_ble_firmware_library/RVMSIS/core_riscv.c \
 src/main.c \
 src/fx.c \
-src/sched.c \
 src/debug.c \
 src/leddrv.c \
 src/button.c \
@@ -87,6 +86,14 @@ src/font.c \
 src/font3x5.c \
 src/power.c \
 src/util.c \
+
+# BADGE_RADIO=1: badges greet each other over Bluetooth advertisements. WCH's
+# library brings its own scheduler, so src/sched.c is left out then.
+ifeq ($(BADGE_RADIO), 1)
+C_SOURCES += src/radio.c src/peers.c
+else
+C_SOURCES += src/sched.c
+endif
 
 # Aux buttons (KEY3/KEY4) only exist on 4-key hardware
 ifeq ($(KEY_COUNT), 4)
@@ -159,6 +166,11 @@ ifeq ($(LED_PIN_T_B6), 1)
 CFLAGS += -DLED_PIN_T_B6
 endif
 
+ifeq ($(BADGE_RADIO), 1)
+CFLAGS += -DBADGE_RADIO -ICH5xx_ble_firmware_library/BLE
+LIBS += ./CH5xx_ble_firmware_library/BLE/LIBCH58xBLE.a
+endif
+
 CFLAGS += -DVERSION='"$(VERSION)"' -DVERSION_ABBR='"$(VERSION_ABBR)"'
 CFLAGS += -DCLK_OSC32K=2
 
@@ -173,7 +185,7 @@ CFLAGS += -MMD -MP
 LDSCRIPT = CH5xx_ble_firmware_library/Ld/Link.ld 
 
 # libraries
-LIBS = -lc -lm -lnosys \
+LIBS += -lc -lm -lnosys \
 	./CH5xx_ble_firmware_library/StdPeriphDriver/libISP583.a \
 
 LIBDIR = 
