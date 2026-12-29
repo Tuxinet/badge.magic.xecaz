@@ -14,7 +14,10 @@
 #define GREY_LEVELS         (1 << GREY_PLANES)
 /* timer counts (at FREQ_SYS) of the shortest plane: 40 us. One sweep is
  * 22 column pairs x 15 units = 13.2 ms, about 76 pictures a second. */
-#define GREY_UNIT           (FREQ_SYS / 25000)
+/* 39 us: one sweep of the display is 22 column pairs x 15 units = 12.9 ms,
+ * nearly 78 sweeps a second, just above the 76 pictures a second the scenes
+ * ask for, so that every picture is shown (40 us gave 75.8) */
+#define GREY_UNIT           (FREQ_SYS / 1000000 * 39)
 
 void led_init();
 void leds_releaseall();
