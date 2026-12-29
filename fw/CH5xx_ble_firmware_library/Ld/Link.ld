@@ -164,7 +164,32 @@ SECTIONS
 		PROVIDE( _ebss = .);
 	} >RAM AT>FLASH
 
-	PROVIDE( _end = _ebss);
+	/* loops of the effects engine that take turns in one place in RAM (src/fx.c) */
+	OVERLAY : AT (_data_lma + SIZEOF(.data))
+	{
+		.ovl0 { *(.ovl0) . = ALIGN(4); }
+		.ovl1 { *(.ovl1) . = ALIGN(4); }
+		.ovl2 { *(.ovl2) . = ALIGN(4); }
+		.ovl3 { *(.ovl3) . = ALIGN(4); }
+		.ovl4 { *(.ovl4) . = ALIGN(4); }
+		.ovl5 { *(.ovl5) . = ALIGN(4); }
+		.ovl6 { *(.ovl6) . = ALIGN(4); }
+		.ovl7 { *(.ovl7) . = ALIGN(4); }
+		.ovl8 { *(.ovl8) . = ALIGN(4); }
+	} >RAM
+	PROVIDE( _ovl_vma = ADDR(.ovl0));
+	PROVIDE( _ovl0_lma = LOADADDR(.ovl0));
+	PROVIDE( _ovl1_lma = LOADADDR(.ovl1));
+	PROVIDE( _ovl2_lma = LOADADDR(.ovl2));
+	PROVIDE( _ovl3_lma = LOADADDR(.ovl3));
+	PROVIDE( _ovl4_lma = LOADADDR(.ovl4));
+	PROVIDE( _ovl5_lma = LOADADDR(.ovl5));
+	PROVIDE( _ovl6_lma = LOADADDR(.ovl6));
+	PROVIDE( _ovl7_lma = LOADADDR(.ovl7));
+	PROVIDE( _ovl8_lma = LOADADDR(.ovl8));
+	PROVIDE( _ovl_end_lma = LOADADDR(.ovl8) + SIZEOF(.ovl8));
+
+	PROVIDE( _end = .);
 	PROVIDE( end = . );
 	
 	.stack ORIGIN(RAM)+LENGTH(RAM) :

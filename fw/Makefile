@@ -90,7 +90,7 @@ src/util.c \
 # BADGE_RADIO=1: badges greet each other over Bluetooth advertisements. WCH's
 # library brings its own scheduler, so src/sched.c is left out then.
 ifeq ($(BADGE_RADIO), 1)
-C_SOURCES += src/radio.c src/peers.c
+C_SOURCES += src/radio.c src/peers.c src/wall.c
 else
 C_SOURCES += src/sched.c
 endif

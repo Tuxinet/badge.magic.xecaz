@@ -1,0 +1,89 @@
+# ANSI-scene show for one badge: modem, logo coming in block by block, shades, text cracked open.
+# Every picture stands still; they are packed on sheets and picked with start=.
+# zoom=1,1.0027 is the smallest zoom step: it stays at 1, but start= only counts when the two differ
+rate 76
+image s0 ansi_0.png
+image s1 ansi_1.png
+image s2 ansi_2.png
+image s3 ansi_3.png
+view s0 300 zoom=1,1.0027 start=-44,-22
+view s0 200 zoom=1,1.0027 start=0,-22
+view s0 250 zoom=1,1.0027 start=-44,-22
+view s0 150 zoom=1,1.0027 start=44,-22
+view s0 150 zoom=1,1.0027 start=-44,-11
+view s0 150 zoom=1,1.0027 start=0,-11
+view s0 150 zoom=1,1.0027 start=44,-11
+view s0 150 zoom=1,1.0027 start=-44,0
+view s0 350 zoom=1,1.0027 start=0,0
+view s0 500 zoom=1,1.0027 start=44,0
+view s0 120 zoom=1,1.0027 start=-44,11
+view s0 500 zoom=1,1.0027 start=44,0
+view s0 110 zoom=1,1.0027 start=0,11
+view s0 110 zoom=1,1.0027 start=44,11
+view s0 110 zoom=1,1.0027 start=-44,22
+view s0 110 zoom=1,1.0027 start=0,22
+view s0 110 zoom=1,1.0027 start=44,22
+view s1 110 zoom=1,1.0027 start=-44,-22
+view s1 110 zoom=1,1.0027 start=0,-22
+view s1 500 zoom=1,1.0027 start=44,-22
+view s1 55 zoom=1,1.0027 start=-44,-11
+view s1 55 zoom=1,1.0027 start=0,-11
+view s1 55 zoom=1,1.0027 start=44,-11
+view s1 55 zoom=1,1.0027 start=-44,0
+view s1 55 zoom=1,1.0027 start=0,0
+view s1 55 zoom=1,1.0027 start=44,0
+view s1 55 zoom=1,1.0027 start=44,-22
+view s1 350 zoom=1,1.0027 start=44,-22
+view s1 55 zoom=1,1.0027 start=-44,-11
+view s1 55 zoom=1,1.0027 start=0,-11
+view s1 55 zoom=1,1.0027 start=44,-11
+view s1 55 zoom=1,1.0027 start=-44,0
+view s1 55 zoom=1,1.0027 start=0,0
+view s1 55 zoom=1,1.0027 start=44,0
+view s1 55 zoom=1,1.0027 start=44,-22
+view s1 350 zoom=1,1.0027 start=44,-22
+view s1 500 zoom=1,1.0027 start=44,-22
+view s1 80 zoom=1,1.0027 start=-44,11
+view s1 80 zoom=1,1.0027 start=0,11
+view s1 80 zoom=1,1.0027 start=44,11
+view s1 70 zoom=1,1.0027 start=-44,22
+view s1 80 zoom=1,1.0027 start=0,22
+view s1 80 zoom=1,1.0027 start=44,22
+view s2 80 zoom=1,1.0027 start=-44,-22
+view s2 1500 zoom=1,1.0027 start=0,-22
+view s2 180 zoom=1,1.0027 start=44,-22
+view s2 900 zoom=1,1.0027 start=0,-22
+view s2 130 zoom=1,1.0027 start=-44,-11
+view s2 130 zoom=1,1.0027 start=0,-11
+view s2 130 zoom=1,1.0027 start=44,-11
+view s2 130 zoom=1,1.0027 start=-44,0
+view s2 130 zoom=1,1.0027 start=0,0
+view s2 130 zoom=1,1.0027 start=44,0
+view s2 1100 zoom=1,1.0027 start=-44,11
+view s2 130 zoom=1,1.0027 start=0,11
+view s2 130 zoom=1,1.0027 start=44,11
+view s2 130 zoom=1,1.0027 start=-44,22
+view s2 130 zoom=1,1.0027 start=0,22
+view s2 130 zoom=1,1.0027 start=44,22
+view s3 130 zoom=1,1.0027 start=-44,-22
+view s3 130 zoom=1,1.0027 start=0,-22
+view s3 1100 zoom=1,1.0027 start=44,-22
+view s3 110 zoom=1,1.0027 start=-44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s3 110 zoom=1,1.0027 start=44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s3 110 zoom=1,1.0027 start=-44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s3 110 zoom=1,1.0027 start=44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s3 110 zoom=1,1.0027 start=-44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s3 110 zoom=1,1.0027 start=44,-11
+view s3 110 zoom=1,1.0027 start=0,-11
+view s1 300 zoom=1,1.0027 start=44,-22
+view s3 900 zoom=1,1.0027 start=-44,0
+view s3 60 zoom=1,1.0027 start=0,0
+view s3 60 zoom=1,1.0027 start=44,0
+view s3 60 zoom=1,1.0027 start=-44,11
+view s3 60 zoom=1,1.0027 start=0,11
+view s0 900 zoom=1,1.0027 start=0,-22

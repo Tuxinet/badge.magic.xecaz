@@ -19,6 +19,26 @@
  * ask for, so that every picture is shown (40 us gave 75.8) */
 #define GREY_UNIT           (FREQ_SYS / 1000000 * 39)
 
+/* Fine levels (without the Bluetooth library: it leaves too little RAM). The
+ * eye sees the dimmest of 16 even steps of light as a third of full
+ * brightness, so shading looked like on and off (2026-12-29). Here a column
+ * pair is lit in 8 slices of 1, 2, 4 .. 128 units: 256 steps of light. The
+ * state of the pins for every slice is worked out beforehand, so that going
+ * from one to the next takes a few instructions. */
+#ifndef BADGE_RADIO
+#define GREY_FINE
+#define FINE_PLANES         (8)
+#define FINE_UNIT           (137) // timer counts, 2.3 us; 22 x 255 units = 12.8 ms
+typedef struct {
+	uint32_t b[LED_COLS / 2][FINE_PLANES]; // port B's pins to switch on; bit 31: strong drive
+	uint16_t a[LED_COLS / 2][FINE_PLANES]; // port A's
+} fine_t;
+// levels row by row, through the table lut to light 0..255, into slices
+void led_fine_pack(const uint8_t *lv, const uint8_t *lut, fine_t *f);
+// shows the next slice and sets timer 0 for its end; 1 after the last of a sweep
+int led_fine_step(const fine_t *f, int restart);
+#endif
+
 void led_init();
 void leds_releaseall();
 void led_write2dcol(int dcol, uint16_t col1_val, uint16_t col2_val);

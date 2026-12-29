@@ -2,6 +2,11 @@
 
 #define LED_PINCOUNT (23)
 
+#ifdef GREY_FINE
+static uint32_t pin_b[LED_PINCOUNT], all_b;
+static uint16_t pin_a[LED_PINCOUNT], all_a;
+#endif
+
 static uint32_t g_pindrive_strong;
 
 typedef enum {
@@ -137,6 +142,12 @@ void led_init()
 	g_PinBanks.B.base = BA_PB;
 	for (i = 0; i < LED_PINCOUNT; i++) {
 		led_pins[i].bank->bankpins_mask |= led_pins[i].pin_mask;
+#ifdef GREY_FINE
+		if (led_pins[i].bank == &g_PinBanks.A)
+			pin_a[i] = led_pins[i].pin_mask, all_a |= led_pins[i].pin_mask;
+		else
+			pin_b[i] = led_pins[i].pin_mask, all_b |= led_pins[i].pin_mask;
+#endif
 	}
 }
 
@@ -264,3 +275,98 @@ void led_write2row_raw(int row, int which_half, uint32_t val)
 
 	led_apply_bank_states(out_A, dir_A, out_B, dir_B);
 }
+
+#ifdef GREY_FINE
+__HIGH_CODE
+__attribute__((noinline, optimize("O2")))
+void led_fine_pack(const uint8_t *lv, const uint8_t *lut, fine_t *f)
+{
+	for (int d = 0; d < LED_COLS / 2; d++) {
+		uint32_t a[FINE_PLANES] = { 0 }, b[FINE_PLANES] = { 0 };
+		uint8_t n[FINE_PLANES] = { 0 };
+		const uint8_t *q = lv + 2 * d;
+		for (int i = 0; i < 2 * LED_ROWS; i++) {
+			// the first LEDs of the first two columns are swapped, as in led_write2dcol()
+			int v = lut[q[(d || i > 1) ? (i & 1) : !i]];
+			if (i & 1)
+				q += LED_COLS;
+			if (!v)
+				continue;
+			int pin = i + (i >= d); // the pin that feeds the pair is left out
+			uint32_t pa = pin_a[pin], pb = pin_b[pin];
+			for (int p = 0; v; p++, v >>= 1)
+				if (v & 1)
+					a[p] |= pa, b[p] |= pb, n[p]++;
+		}
+		for (int p = 0; p < FINE_PLANES; p++) {
+			if (n[p])
+				a[p] |= pin_a[d], b[p] |= pin_b[d];
+			f->a[d][p] = a[p];
+			f->b[d][p] = b[p] | (n[p] > 5 ? 1u << 31 : 0); // as in led_write2dcol_raw()
+		}
+	}
+}
+
+#define T0_START(end) do { \
+		R32_TMR0_CNT_END = (end); \
+		R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR; \
+		R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN; \
+	} while (0)
+
+/* The first four slices, 35 us together, are waited out right here: they are
+ * too short for an interrupt each. */
+__HIGH_CODE
+__attribute__((noinline, optimize("O2")))
+int led_fine_step(const fine_t *f, int restart)
+{
+	static uint8_t col, phase;
+	static uint32_t dira, dirb, drva, drvb; // what the ports' other pins want
+
+	if (restart)
+		col = phase = 0;
+	const uint32_t *b = f->b[col];
+	const uint16_t *a = f->a[col];
+#define SLICE(p) do { \
+		uint32_t vb = b[p], s = (uint32_t)((int32_t)vb >> 31); \
+		uint32_t xa = dira | a[p], xb = dirb | (vb & 0x7fffffff); \
+		R32_PA_PD_DRV = drva | (s & all_a); \
+		R32_PB_PD_DRV = drvb | (s & all_b); \
+		R32_PA_DIR = xa; \
+		R32_PB_DIR = xb; \
+	} while (0)
+	if (phase == 0) {
+		// all LEDs off, then the next pair's feeding pin up
+		dira = R32_PA_DIR & ~(uint32_t)all_a;
+		dirb = R32_PB_DIR & ~all_b;
+		R32_PA_DIR = dira;
+		R32_PB_DIR = dirb;
+		drva = R32_PA_PD_DRV & ~(uint32_t)all_a;
+		drvb = R32_PB_PD_DRV & ~all_b;
+		R32_PA_OUT = (R32_PA_OUT & ~(uint32_t)all_a) | pin_a[col];
+		R32_PB_OUT = (R32_PB_OUT & ~all_b) | pin_b[col];
+		T0_START(0x3ffffff);
+		SLICE(0);
+		while (R32_TMR0_COUNT < FINE_UNIT)
+			;
+		SLICE(1);
+		while (R32_TMR0_COUNT < FINE_UNIT * 3)
+			;
+		SLICE(2);
+		while (R32_TMR0_COUNT < FINE_UNIT * 7)
+			;
+		T0_START(FINE_UNIT * 8);
+		SLICE(3);
+		phase = 4;
+		return 0;
+	}
+	T0_START(FINE_UNIT << phase);
+	SLICE(phase);
+	if (++phase < FINE_PLANES)
+		return 0;
+	phase = 0;
+	if (++col < LED_COLS / 2)
+		return 0;
+	col = 0;
+	return 1;
+}
+#endif

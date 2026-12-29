@@ -10,7 +10,7 @@ own code on this PC, and send it to the badge over USB. The badge then draws the
 Script lines (# starts a comment; times in ms):
   rate N                              pictures a second the badge should draw (default 40; firmware c0f364de
                                       and older always draw 40)
-  image NAME FILE.png                 a picture, at most 255 x 255, used by the steps below (at most 8)
+  image NAME FILE.png                 a picture, at most 255 x 255, used by the steps below (at most 32)
   show NAME MS [glitch=0..3]          the picture as it is
   burst NAME MS                       its pixels fly apart and fade
   dark MS
@@ -23,7 +23,31 @@ Script lines (# starts a comment; times in ms):
   plasma MS [level=6] [speed=1] [size=1] [over=NAME] [scroll=1 wait=MS tail=MS]
                                       slow waves of light. With scroll=1 the picture on top runs through from
                                       right to left: it enters after wait ms and has left tail ms before the end
+                                      sharp=1: it moves in whole LEDs, which keeps letters sharp
+  fire MS [height=30] [level=15] [speed=1] [over=NAME]
+                                      flames from the lower edge (height: how far up they reach, LEDs)
+  chrome MS [drops=6] [speed=1] [level=15] [form=NAME set=MS melt=MS]
+                                      drops of liquid metal that flow into one another, lit from the upper left;
+                                      from set ms on they gather in the picture, from melt ms on it melts again
+  data NAME FILE.bin W H               raw bytes kept like a picture of W x H (for doom)
+  doom NAME MS [melt=IMAGE]           a walk through a maze with imps and a gun, as the data say; NAME is the map, and
+                                      script, imp and gun follow it (see doom() in fw/src/fx.c); melt= slides away first
+  tube MS from=CURVE [to=CURVE at=MS take=MS] [fade=1|2|3]
+                                      a solid tube with light on it, along a curve: donut (three) or helix
+  column MS [fade=..]                 a square column that is wrung
+  water, pipe, saturn, boing, cradle, hills, stars, wax MS [fade=..]
+                                      rain on water, flight through a pipe, Saturn, the bouncing ball of
+                                      1984, Newton's cradle, over mountains, faster than light, wax in a lamp
+  blaze MS [form=NAME] [fade=..]      fire, with the picture's lit pixels glowing in it
+  nova NAME MS                        a burst becomes a galaxy, and that the picture (6 s before the end)
+  balls MS [fade=..]                  balls that circle and throw shadows on one another
+  dice MS [size=3.1] [fade=..]        dice that roll through (size: half an edge, LEDs)
+  letters NAME MS [fade=..]           the picture's lit pixels as solid blocks that turn under a moving lamp
+  cloth NAME MS [fade=..]             the picture on a cloth in the wind (fade: 1 in, 2 out, 3 both)
+  poke                                the steps behind this line only play when KEY2 is pressed, once; then the
+                                      step that was cut short begins again
   wormhole MS [squares=12] [speed=1] [twist=1] [level=15] [laps=1] [depth=8] [curve=1] [over=NAME]
+                                      [scroll=1 wait=MS tail=MS]
                                       a flight into a tunnel with chequered walls whose far end wanders about
                                       (squares around: an even number up to 16; twist: how fast the walls turn;
                                       depth: LEDs from the far end at which the walls reach full light;
@@ -86,7 +110,7 @@ def turn(deg):
 
 def build(path):
     from PIL import Image
-    images, steps, ticks = {}, [], 0
+    images, steps, ticks, poke = {}, [], 0, 0
     base = os.path.dirname(os.path.abspath(path))
     for ln, line in enumerate(open(path), 1):
         w = line.split("#")[0].split()
@@ -112,6 +136,12 @@ def build(path):
             nib += [0] * (len(nib) & 1)
             images[pos[0]] = (len(images), im.width, im.height,
                               bytes((nib[i] << 4) | nib[i + 1] for i in range(0, len(nib), 2)))
+            continue
+        if w[0] == "data":
+            raw, iw, ih = open(os.path.join(base, pos[1]), "rb").read(), int(pos[2]), int(pos[3])
+            if len(raw) != (iw * ih + 1) // 2:
+                bad("the file does not fit the size")
+            images[pos[0]] = (len(images), iw, ih, raw)
             continue
         if w[0] == "dark":
             steps.append([0, 0, int(pos[0]), 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0])
@@ -145,7 +175,55 @@ def build(path):
                 bad("scroll=1 needs over=NAME, and wait + tail must be shorter than the step")
             steps.append([4, 0, ms, wait, tail, 0, 0, max(1, round(float(opt.get("size", 1)) * 8)),
                           min(15, int(opt.get("level", 6))), max(1, round(float(opt.get("speed", 1)) * 8)), 0, 0, 16,
-                          4 if scroll else 0, images[opt["over"]][0] + 1 if "over" in opt else 0])
+                          (4 | (64 if int(opt.get("sharp", 0)) else 0)) if scroll else 0, images[opt["over"]][0] + 1 if "over" in opt else 0])
+            continue
+        if w[0] == "fire":
+            if "over" in opt and opt["over"] not in images:
+                bad(f"no image called {opt['over']}")
+            steps.append([10, 0, int(pos[0]), 0, 0, 0, 0, max(4, min(120, int(opt.get("height", 30)))),
+                          min(15, int(opt.get("level", 15))), max(1, min(255, round(float(opt.get("speed", 1)) * 8))),
+                          0, 0, 16, 0, images[opt["over"]][0] + 1 if "over" in opt else 0])
+            continue
+        if w[0] == "poke":
+            poke = len(steps)
+            if not poke:
+                bad("poke needs steps before it")
+            continue
+        if w[0] in ("tube", "column", "dice", "letters", "cloth", "balls"):
+            named = w[0] in ("letters", "cloth")
+            if named and pos[0] not in images:
+                bad(f"no image called {pos[0]}")
+            cv = ["donut", "helix"]
+            k0 = opt.get("from", "donut")
+            k1 = opt.get("to", k0)
+            if k0 not in cv or k1 not in cv:
+                bad(f"curves: {' '.join(cv)}")
+            a, b = (cv.index(k0), cv.index(k1)) if w[0] == "tube" else (max(16, min(90, round(float(opt.get("size", 3.1)) * 16))), 0)
+            steps.append([13 + ["tube", "column", "dice", "letters", "cloth", "balls"].index(w[0]), 0, int(pos[1 if named else 0]),
+                          int(opt.get("at", 0)), max(100, int(opt.get("take", 1500))), 0, 0, a, b, 0, 0, int(opt.get("fade", 0)), 16, 0,
+                          images[pos[0]][0] + 1 if named else 0])
+            continue
+        more = ["water", "pipe", "saturn", "boing", "cradle", "hills", "stars", "blaze", "wax", "nova"]
+        if w[0] in more:
+            pic = pos[0] if w[0] == "nova" else opt.get("form")
+            if pic is not None and pic not in images:
+                bad(f"no image called {pic}")
+            steps.append([19 + more.index(w[0]), 0, int(pos[1 if w[0] == "nova" else 0]), 0, 0, 0, 0, 0, 0, 0, 0,
+                          int(opt.get("fade", 0)), 16, 0, images[pic][0] + 1 if pic is not None else 0])
+            continue
+        if w[0] == "doom":
+            if pos[0] not in images or ("melt" in opt and opt["melt"] not in images):
+                bad("no such image")
+            steps.append([12, images[pos[0]][0], int(pos[1]), 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0,
+                          images[opt["melt"]][0] + 1 if "melt" in opt else 0])
+            continue
+        if w[0] == "chrome":
+            ms, on, off = int(pos[0]), int(opt.get("set", 0)), int(opt.get("melt", 0))
+            if "form" in opt and (opt["form"] not in images or not on + 1024 <= off <= ms or off > 32767):
+                bad("form= needs an image, and set + 1024 <= melt <= the step's time, melt at most 32767")
+            steps.append([11, 0, ms, on, off, 0, 0, max(1, min(7, int(opt.get("drops", 6)))),
+                          min(15, int(opt.get("level", 15))), max(1, min(255, round(float(opt.get("speed", 1)) * 8))),
+                          0, 0, 16, 0, images[opt["form"]][0] + 1 if "form" in opt else 0])
             continue
         if w[0] == "wormhole":
             if "over" in opt and opt["over"] not in images:
@@ -156,15 +234,20 @@ def build(path):
             tw = round(float(opt.get("twist", 1)) * 8)
             if not -128 <= tw <= 127:
                 bad("twist out of range")
-            steps.append([5, int(opt.get("curve", 1)) if int(opt.get("curve", 1)) in (2, 3) else 0, int(pos[0]), 0, 0, 0, 0, sq // 2, min(15, int(opt.get("level", 15))),
+            ms, wait, tail = int(pos[0]), int(opt.get("wait", 0)), int(opt.get("tail", 0))
+            scroll = int(opt.get("scroll", 0))
+            if scroll and ("over" not in opt or wait + tail >= ms):
+                bad("scroll=1 needs over=NAME, and wait + tail must be shorter than the step")
+            steps.append([5, int(opt.get("curve", 1)) if int(opt.get("curve", 1)) in (2, 3) else 0, ms, wait, tail, 0, 0, sq // 2, min(15, int(opt.get("level", 15))),
                           max(1, min(255, round(float(opt.get("speed", 1)) * 8))), tw & 255,
-                          int(opt.get("laps", 1)), max(2, min(120, round(float(opt.get("depth", 8)) * 2))), 0,
+                          int(opt.get("laps", 1)), max(2, min(120, round(float(opt.get("depth", 8)) * 2))),
+                          (4 | (64 if int(opt.get("sharp", 0)) else 0)) if scroll else 0,
                           images[opt["over"]][0] + 1 if "over" in opt else 0])
             continue
         if w[0] == "cubes":
             if "over" in opt and opt["over"] not in images:
                 bad(f"no image called {opt['over']}")
-            steps.append([6, 0, int(pos[0]), 0, 0, 0, 0, max(8, min(80, round(float(opt.get("size", 2.4)) * 16))),
+            steps.append([6, 0, int(pos[0]), 0, 0, 0, 0, max(8, min(200, round(float(opt.get("size", 2.4)) * 16))),
                           min(15, int(opt.get("level", 15))), max(1, min(40, int(opt.get("bounces", 4)))),
                           max(1, min(255, round(float(opt.get("spin", 1)) * 8))),
                           int(opt.get("count", 2)) if int(opt.get("count", 2)) in (3, 4) else 0, 16, 0,
@@ -263,10 +346,12 @@ def build(path):
         if "over" in opt and opt["over"] not in images:
             bad(f"no image called {opt['over']}")
         steps[-1] += [(1 if tile else 0) | (2 if int(opt.get("through", 0)) else 0) | (8 if int(opt.get("twin", 0)) or w[0] == "cross" else 0) | (16 if w[0] == "cross" else 0) | (32 if "start" in opt else 0), images[opt["over"]][0] + 1 if "over" in opt else 0]
+    if poke >= len(steps) and poke:
+        sys.exit("poke needs steps behind it")
     if not steps:
         sys.exit("a scene needs at least one step")
-    if len(images) > 16 or len(steps) > 255:
-        sys.exit("too many images (16) or steps (255)")
+    if len(images) > 32 or len(steps) > 255:
+        sys.exit("too many images (32) or steps (255)")
     off = 4 + 4 * len(images) + 20 * len(steps)
     table, data = b"", b""
     for idx, iw, ih, d in images.values():
@@ -279,7 +364,7 @@ def build(path):
         body += bytes([k, i]) + ms.to_bytes(2, "little") + b"".join(
             v.to_bytes(2, "little", signed=True) for v in (l0, l1, a0, a1)) + bytes(
             [ax, ay, laps, flags, rock, g, min(255, gain), over])
-    blob = bytes([len(images), len(steps), ticks, 0]) + table + body + data
+    blob = bytes([len(images), len(steps), ticks, poke]) + table + body + data
     if ticks:
         print(f"asks for a picture every {ticks * 0.625:g} ms = {1600 / ticks:.1f} a second")
     if len(blob) > SCENE_MAX:
@@ -287,14 +372,15 @@ def build(path):
     return blob, sum(s[2] for s in steps)
 
 
-def simulate(blob, fps, seconds):
+def simulate(blob, fps, seconds, badges=1, pitch=15):
     """Compile fw/src/fx.c for this PC and let it draw: the same code the badge runs."""
     with tempfile.TemporaryDirectory() as d:
         exe, scene = os.path.join(d, "fxsim"), os.path.join(d, "scene.bin")
         subprocess.run(["gcc", "-O1", "-Wall", "-I", os.path.join(ROOT, "fw/src"), "-o", exe,
                         os.path.join(ROOT, "tools/fxsim.c"), os.path.join(ROOT, "fw/src/fx.c")], check=True)
         open(scene, "wb").write(blob)
-        raw = subprocess.run([exe, scene, str(fps), str(seconds)], check=True, capture_output=True).stdout
+        raw = subprocess.run([exe, scene, str(fps), str(seconds), str(badges), str(pitch)], check=True, capture_output=True,
+                             env={**os.environ, "FINE": "1"}).stdout
     return [raw[i:i + W * H] for i in range(0, len(raw), W * H)]
 
 
@@ -305,6 +391,8 @@ def main():
     p.add_argument("--sheet", metavar="PNG", help="every Nth picture of the preview under each other")
     p.add_argument("--every", type=int, default=5)
     p.add_argument("--fps", type=int, default=25)
+    p.add_argument("--wall", type=int, default=1, metavar="N", help="preview on N badges one above the other")
+    p.add_argument("--pitch", type=int, default=15, help="LED rows from one badge of a wall to the next")
     p.add_argument("--send", metavar="HIDRAW")
     p.add_argument("--erase", action="store_true")
     a = p.parse_args()
@@ -318,19 +406,25 @@ def main():
         print(f"{a.script}: scene of {len(blob)} bytes (room for {SCENE_MAX}), one loop takes {total / 1000:.1f} s")
         if a.preview or a.sheet:
             from PIL import Image
-            pics = simulate(blob, a.fps, total / 1000)
-            ims = [Image.frombytes("L", (W, H), bytes(round(255 * (v / 15) ** (1 / 2.2)) for v in f)) for f in pics]
+            pics = simulate(blob, a.fps, total / 1000, a.wall, a.pitch)
+            ims = [Image.frombytes("L", (W, H), bytes(f)) for f in pics]
+            if a.wall > 1:  # put the badges' pictures together, with the gap between them
+                n, single = len(ims) // a.wall, ims
+                ims = [Image.new("L", (W, (a.wall - 1) * a.pitch + H), 40) for _ in range(n)]
+                for i in range(n):
+                    for b in range(a.wall):
+                        ims[i].paste(single[b * n + i], (0, b * a.pitch))
             if a.preview:
                 z = 8
-                big = [i.resize((W * z, H * z), Image.NEAREST) for i in ims]
+                big = [i.resize((i.width * z, i.height * z), Image.NEAREST) for i in ims]
                 big[0].save(a.preview, save_all=True, append_images=big[1:], duration=1000 // a.fps, loop=0)
                 print(f"{a.preview}: {len(ims)} pictures drawn by the engine's code at {a.fps} a second")
             if a.sheet:
                 z, sel = 4, ims[::a.every]
                 rows = -(-len(sel) // 4)
-                sheet = Image.new("L", (4 * (W * z + 4), rows * (H * z + 4)), 60)
+                sheet = Image.new("L", (4 * (W * z + 4), rows * (ims[0].height * z + 4)), 60)
                 for k, i in enumerate(sel):
-                    sheet.paste(i.resize((W * z, H * z), Image.NEAREST), ((k % 4) * (W * z + 4) + 2, (k // 4) * (H * z + 4) + 2))
+                    sheet.paste(i.resize((i.width * z, i.height * z), Image.NEAREST), ((k % 4) * (W * z + 4) + 2, (k // 4) * (i.height * z + 4) + 2))
                 sheet.save(a.sheet)
         blob += b"\0" * (-len(blob) % 4)
         out = [(b"xgrs" + bytes([8])).ljust(64, b"\0")]

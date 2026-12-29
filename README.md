@@ -109,6 +109,25 @@ A scene may take up to 16,376 bytes. Previews need `gcc` and Python with Pillow.
 
 ![cubes](gfx/cubes_preview.gif) ![wormhole](gfx/wormhole_preview.gif) ![twin](gfx/twin_preview.gif)
 
+## The 3D show
+
+`gfx/solid.fx` is a show of almost three minutes that the badge works out as it goes, about 76 pictures a second:
+solid letters, water, a flight through a pipe, balls that throw shadows on one another, mountains, fire and more.
+KEY1 sets the brightness, KEY2 goes on to the next part.
+
+    tools/build-fw.sh
+    tools/fxscene.py gfx/solid.fx --preview solid.gif
+    tools/fxscene.py gfx/solid.fx --send /dev/hidrawN
+
+It needs the firmware without Bluetooth, which has:
+
+- 256 steps of light instead of 16, spaced for the eye (`led_fine_step()` in `fw/src/leddrv.c`). The dimmest of 16
+  even steps already looks about a third as bright as full light, so shading looked like on and off.
+- drawing code that is copied into RAM just before a part needs it (`need_code()` in `fw/src/fx.c`).
+
+`tools/fxspeed.py /dev/hidrawN` shows how fast the badge draws. With the Bluetooth build (`RADIO=1`), badges can stand
+one above the other and show one picture together: see `--wall` in `tools/peers.py`.
+
 ## Licence
 
 Apache License 2.0, as the firmware it is based on (`fw/LICENSE.md`). The font in `tools/font.json` comes from

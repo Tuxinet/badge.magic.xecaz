@@ -24,6 +24,7 @@
 #ifdef BADGE_RADIO
 #include "radio.h"
 #include "peers.h"
+#include "wall.h"
 #endif
 
 #define NEXT_STATE(v, min, max) \
@@ -103,7 +104,13 @@ volatile uint16_t fb[LED_COLS] = {0};
  * shows. While grey_on is 0 the display works exactly as before, from fb[]. */
 /* The third buffer is for the effects engine only: one on show, one waiting
  * for the display's next sweep, one to draw the next picture into. */
+#ifdef GREY_FINE
+static fine_t fine_fb[3];
+static uint8_t fine_lut[256];           // brightness as the eye sees it -> light
+static uint8_t still_lv[LED_COLS * LED_ROWS]; // levels of a streamed or stored picture
+#else
 volatile uint16_t grey_fb[3][GREY_PLANES][LED_COLS];
+#endif
 volatile uint8_t grey_front, grey_on;
 static uint8_t grey_playing; // the stored animation is running
 static uint16_t grey_n, grey_i;
@@ -320,8 +327,19 @@ static void bright_apply()
 	static const uint8_t top[4] = { 2, 4, 8, 15 };
 	int t = top[grey_bright & 3];
 
+#ifdef GREY_FINE
+	for (int l = 1; l < 16; l++)
+		grey_lut[l] = l * 17 * t / 15;
+	/* about v to the power of 2.2: 0.8 v^2 + 0.2 v^3. All shades stay
+	 * apart when the display is made darker. */
+	for (int v = 0; v < 256; v++) {
+		int d = (v * v * (1020 + v) / 1275 * t / 15 + 127) / 255;
+		fine_lut[v] = !d && v > 9 ? 1 : d;
+	}
+#else
 	for (int l = 1; l < 16; l++) // what is lit stays lit, but for the faintest
 		grey_lut[l] = (l * t + 10) / 15;
+#endif
 }
 
 static void bright_save()
@@ -383,6 +401,11 @@ void grey_off()
  * top to bottom -> bit planes of grey_fb[buf] */
 static void grey_unpack(int buf, int col, int pairs, const uint8_t *d)
 {
+#ifdef GREY_FINE
+	(void)buf;
+	for (int n = 0; n < pairs * 2 * LED_ROWS; n++)
+		still_lv[n % LED_ROWS * LED_COLS + col + n / LED_ROWS] = (n & 1) ? (d[n >> 1] & 0x0f) : (d[n >> 1] >> 4);
+#else
 	for (int n = 0; n < pairs * 2 * LED_ROWS; n++) {
 		int lvl = (n & 1) ? (d[n >> 1] & 0x0f) : (d[n >> 1] >> 4);
 		lvl = grey_lut[lvl];
@@ -392,16 +415,21 @@ static void grey_unpack(int buf, int col, int pairs, const uint8_t *d)
 			grey_fb[buf][p][c] = v | (((lvl >> p) & 1) << row);
 		}
 	}
+#endif
 }
 
 /* number of pictures of a complete stored animation, or 0 */
 
 
-/* KEY2 pressed: while a grey animation plays there is nothing to go on to,
- * and the press is used up (1) so that it does not end the animation. */
+/* KEY2 pressed: a scene is poked by it (see fx_poke()); while a grey animation
+ * plays the press is used up (1) so that it does not end the animation. */
 int grey_key2()
 {
-	return grey_playing && mode == NORMAL;
+	if (!grey_playing || mode != NORMAL)
+		return 0;
+	if (grey_fx)
+		fx_poke();
+	return 1;
 }
 
 static int grey_store_count()
@@ -429,6 +457,12 @@ static int grey_play_start()
 		return 0;
 	stop_all_animation();
 	grey_fx = fx; // after stop_all_animation(), which clears it
+#ifdef BADGE_RADIO
+	if (fx) {
+		wall_set_scene(h + 8, h[4] | (h[5] << 8));
+		fx_wall(wall.place, wall.count, wall.pitch);
+	}
+#endif
 	// 16 ticks = 10 ms is the shortest a scene may ask for
 	fx_ticks = (fx && h[10] >= 16) ? h[10] : FX_FRAME_TICKS;
 	grey_n = n;
@@ -438,6 +472,7 @@ static int grey_play_start()
 	return 1;
 }
 
+#ifndef GREY_FINE
 /* Levels (row by row) into the bit planes the display interrupt shows.
  * From RAM: in the flash this loop took about as long as drawing a
  * picture (found 2026-12-29: 8 ms of drawing, but 16 ms from picture to
@@ -463,11 +498,21 @@ static void grey_pack(const uint8_t *lv, volatile uint16_t (*dst)[LED_COLS])
 		dst[3][c] = p3;
 	}
 }
+#endif
+
+static uint16_t fx_pics;   // pictures drawn, and the longest one, in ticks of 625 us,
+static uint8_t fx_slowest; // since the PC last asked (tools/fxspeed.py)
 
 static void grey_play_step()
 {
 	static uint8_t pic[GREY_PIC_SIZE];
 	int back = !grey_front;
+
+	/* An upload starts in the USB interrupt and may stop the scene while a
+	 * picture of it is being drawn: then nothing more may be read from it
+	 * (it went on, drew from half written steps and hung, 2026-12-29). */
+	if (!grey_playing)
+		return;
 
 	if (grey_fx) {
 		static uint8_t lv[FX_W * FX_H];
@@ -482,11 +527,19 @@ static void grey_play_step()
 			back++;
 
 #ifdef BADGE_RADIO
-		if (!peers_draw(now / 8 * 5, lv)) // a greeting comes before the scene
+		if (wall.count > 1) // all badges of a wall draw for the same moment
+			fx_frame(wall_time(now / 8 * 5 + (now % 8) * 5 / 8), lv);
+		else if (!peers_draw(now / 8 * 5, lv)) // a greeting comes before the scene
 #endif
 			fx_frame(now / 8 * 5, lv);
 
+		if (!grey_playing)
+			return;
+#ifdef GREY_FINE
+		led_fine_pack(lv, fx_fine ? fine_lut : grey_lut, &fine_fb[back]);
+#else
 		grey_pack(lv, grey_fb[back]);
+#endif
 		if (grey_on) {
 			grey_swap = back + 1; // taken over by the display interrupt
 		} else {
@@ -498,12 +551,18 @@ static void grey_play_step()
 		 * after it was finished (measured 2026-12-29: 11 ms of drawing on
 		 * top of the 25 ms gave 23 pictures a second) */
 		uint32_t used = TMOS_GetSystemClock() - now;
+		fx_pics++;
+		if (used > fx_slowest)
+			fx_slowest = used > 255 ? 255 : used;
 		tmos_start_task(common_taskid, GREY_NEXT,
 				used + 2 >= fx_ticks ? 2 : fx_ticks - used);
 		return;
 	}
 	EEPROM_READ(GREY_STORE_OFFS + 8 + grey_i * GREY_PIC_SIZE, pic, sizeof(pic));
 	grey_unpack(back, 0, LED_COLS / 2, pic + 1);
+#ifdef GREY_FINE
+	led_fine_pack(still_lv, grey_lut, &fine_fb[back]);
+#endif
 	grey_front = back;
 	grey_on = 1;
 	if (++grey_i >= grey_n)
@@ -698,6 +757,19 @@ uint8_t fw_update_cmd(uint8_t *params, uint16_t len)
 			EEPROM_READ(KEY1_KIND_ADDR, &v, 1);
 			r[27] = (uint8_t)v;
 		}
+		if (r[4] == 10) // as if KEY2 were pressed
+			r[5] = !grey_key2();
+		if (r[4] == 9) { // how fast the scene is drawn, since the last time asked
+			uint32_t v = TMOS_GetSystemClock();
+			r[5] = 0;
+			memcpy(r + 8, &v, 4);
+			memcpy(r + 12, &fx_pics, 2);
+			r[14] = fx_slowest;
+			r[15] = fx_ticks;
+			r[16] = fx_step();
+			fx_pics = 0;
+			fx_slowest = 0;
+		}
 		hiddev_fill_IN(r, sizeof(r));
 	}
 	return st;
@@ -788,13 +860,22 @@ uint8_t stream_grey(uint8_t *params, uint16_t len)
 	int back = !grey_front;
 
 	if (flags & GREY_F_CLEAR)
+#ifdef GREY_FINE
+		memset(still_lv, 0, sizeof(still_lv));
+#else
 		memset((void *)grey_fb[back], 0, sizeof(grey_fb[back]));
+#endif
 
 	if (flags & GREY_F_TEST) {
 		for (int c = 0; c < LED_COLS; c++) {
 			int lvl = c * GREY_LEVELS / LED_COLS;
+#ifdef GREY_FINE
+			for (int y = 0; y < LED_ROWS; y++)
+				still_lv[y * LED_COLS + c] = lvl;
+#else
 			for (int p = 0; p < GREY_PLANES; p++)
 				grey_fb[back][p][c] = ((lvl >> p) & 1) ? 0x7ff : 0;
+#endif
 		}
 	} else if (len >= 3) {
 		int col = params[1], pairs = params[2];
@@ -808,11 +889,16 @@ uint8_t stream_grey(uint8_t *params, uint16_t len)
 			stop_all_animation();
 			streaming_enabled = 1;
 		}
+#ifdef GREY_FINE
+		led_fine_pack(still_lv, grey_lut, &fine_fb[back]);
+#endif
 		grey_front = back;
 		grey_on = 1;
+#ifndef GREY_FINE
 		/* the new back buffer starts as a copy, so a sender may update
 		 * only part of the picture */
 		memcpy((void *)grey_fb[!back], (void *)grey_fb[back], sizeof(grey_fb[back]));
+#endif
 	}
 	return 0;
 }
@@ -952,7 +1038,8 @@ void reload_bmlist()
 /* There is no menu any more (2026-12-29). The keys:
  *   KEY1 short  brightness, four steps
  *   KEY1 long   nothing (Bluetooth was taken out 2026-12-29)
- *   KEY2 short  next message, when 1-bit messages play
+ *   KEY2 short  next message, when 1-bit messages play; pokes a scene, if it
+ *               has steps for that
  *   KEY2 long   off; KEY1 wakes the badge */
 static void power_off()
 {
@@ -1058,10 +1145,25 @@ __HIGH_CODE
 void TMR0_IRQHandler(void)
 {
 	static int i;
-	static uint8_t grey_timer, gcol, gphase;
+	static uint8_t grey_timer;
+#ifndef GREY_FINE
+	static uint8_t gcol, gphase;
+#endif
 	int state;
 
 	if (TMR0_GetITFlag(TMR0_3_IT_CYC_END)) {
+#ifdef GREY_FINE
+		if (grey_on) {
+			int fresh = !grey_timer;
+			grey_timer = 1;
+			if (led_fine_step(&fine_fb[grey_front], fresh) && grey_swap) {
+				grey_front = grey_swap - 1; // a new picture for the next sweep
+				grey_swap = 0;
+			}
+			TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
+			return;
+		}
+#else
 		if (grey_on) {
 			/* Bit planes: plane n is lit for GREY_UNIT << n. The timer is
 			 * restarted just before each write, so every plane lasts from
@@ -1103,9 +1205,12 @@ void TMR0_IRQHandler(void)
 			TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
 			return;
 		}
+#endif
 		if (grey_timer) { // back from grey: the fixed 4 kHz tick again
 			grey_timer = 0;
+#ifndef GREY_FINE
 			gcol = gphase = 0;
+#endif
 			i = 0;
 			TMR0_RESTART(LED_TICK);
 		}

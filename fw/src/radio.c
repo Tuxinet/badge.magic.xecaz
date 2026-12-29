@@ -2,6 +2,8 @@
 #include "sched.h"
 #include "radio.h"
 #include "peers.h"
+#include "wall.h"
+#include "fx.h"
 #include "usb/usb.h"
 
 #define MEMHEAP    (6 * 1024)
@@ -16,8 +18,15 @@
 #define CRASH_KEEP (0xA5)
 #define CRASH_ADDR (0x7200)
 
+#define WALL_ADDR  (0x7400) // 'W', place, count, pitch
+#define WALL_ADV   (160)    // in a wall: every 100 ms, with the time of day in it
+#define WALL_FRESH (64)     // every 40 ms: the time in it is never older
+#define WALL_REST  (13000)  // once the clocks agree, listen every 9 s or so
+
 #define EV_NAME (1 << 0)
+#define EV_TIME (1 << 2) // new time into the wall's advertisement
 #define EV_SCAN (1 << 1)
+#define EV_APPLY (1 << 3)
 
 static __attribute__((aligned(4))) uint32_t heap[MEMHEAP / 4];
 static tmosTaskID task = INVALID_TASK_ID;
@@ -103,7 +112,8 @@ void sched_init(void)
 
 static uint32_t now_ms(void)
 {
-	return TMOS_GetSystemClock() / 8 * 5; // as in main.c
+	uint32_t t = TMOS_GetSystemClock();
+	return t / 8 * 5 + (t % 8) * 5 / 8; // as in main.c
 }
 
 static void name_load(void)
@@ -117,6 +127,24 @@ static void name_load(void)
 		peer_name_clean(own, p + 2, p[1]);
 }
 
+static void wall_load(void)
+{
+	uint32_t b;
+	uint8_t *p = (uint8_t *)&b;
+
+	EEPROM_READ(WALL_ADDR, &b, 4);
+	wall_t w = { p[1], p[2], p[3] };
+	if (p[0] != 'W' || !wall_ok(&w))
+		memset(&w, 0, sizeof(w));
+	wall = w;
+	wall_reset();
+}
+
+static int radio_wanted(void)
+{
+	return own[0] || wall.count > 1;
+}
+
 static void on_event(gapRoleEvent_t *e)
 {
 	char name[PEER_NAME_MAX + 1];
@@ -127,13 +155,18 @@ static void on_event(gapRoleEvent_t *e)
 		break;
 	case GAP_DEVICE_INFO_EVENT:
 		heard++;
+		if (wall.count > 1) { // no greetings in a wall
+			wall_adv_heard(e->deviceInfo.pEvtData, e->deviceInfo.dataLen, now_ms());
+			break;
+		}
 		if (peer_adv_parse(e->deviceInfo.pEvtData, e->deviceInfo.dataLen, name))
 			peer_heard(now_ms(), e->deviceInfo.addr, e->deviceInfo.rssi, name);
 		break;
 	case GAP_DEVICE_DISCOVERY_EVENT:
 		scanning = 0;
 		// not in step with the other badges
-		tmos_start_task(task, EV_SCAN, REST_TICKS + tmos_rand() % 800);
+		tmos_start_task(task, EV_SCAN, tmos_rand() % 800 + (wall.count < 2 ?
+				REST_TICKS : wall_state.synced ? WALL_REST : 160));
 		break;
 	}
 }
@@ -149,9 +182,18 @@ static gapBondCBs_t bond_cb = { NULL, NULL };
 
 static void name_apply(void)
 {
-	uint8_t adv[PEER_ADV_MAX], on = own[0] != 0;
+	uint8_t adv[PEER_ADV_MAX], on = radio_wanted();
+	int iv = wall.count > 1 ? WALL_ADV : ADV_TICKS;
 
-	if (on)
+	GAP_SetParamValue(TGAP_DISC_ADV_INT_MIN, iv);
+	GAP_SetParamValue(TGAP_DISC_ADV_INT_MAX, iv);
+	if (wall.count > 1) {
+		GAPRole_SetParameter(GAPROLE_ADVERT_DATA, wall_adv_build(adv, now_ms()), adv);
+		tmos_start_reload_task(task, EV_TIME, WALL_FRESH);
+	} else {
+		tmos_stop_task(task, EV_TIME);
+	}
+	if (own[0] && wall.count < 2)
 		GAPRole_SetParameter(GAPROLE_ADVERT_DATA, peer_adv_build(adv, own), adv);
 	GAPRole_SetParameter(GAPROLE_ADVERT_ENABLED, 1, &on);
 }
@@ -165,12 +207,34 @@ static uint16_t radio_task(tmosTaskID id, uint16_t ev)
 		return ev ^ SYS_EVENT_MSG;
 	}
 	if (ev & EV_NAME) {
+		uint8_t off = 0;
 		name_load();
-		name_apply();
+		wall_load();
+		fx_wall(wall.place, wall.count, wall.pitch);
+		// a new interval counts from the next start of the sending
+		GAPRole_SetParameter(GAPROLE_ADVERT_ENABLED, 1, &off);
+		tmos_start_task(id, EV_APPLY, 480);
 		return ev ^ EV_NAME;
 	}
+	if (ev & EV_APPLY) {
+		name_apply();
+		tmos_start_task(id, EV_SCAN, 160);
+		return ev ^ EV_APPLY;
+	}
+	if (ev & EV_TIME) {
+		uint8_t adv[PEER_ADV_MAX];
+		GAPRole_SetParameter(GAPROLE_ADVERT_DATA, wall_adv_build(adv, now_ms()), adv);
+		return ev ^ EV_TIME;
+	}
 	if (ev & EV_SCAN) {
-		uint8_t r = own[0] ? GAPRole_CentralStartDiscovery(DEVDISC_MODE_ALL,
+		if (scanning) { // still at it; ask again later, should its end never be told
+			scanning = 0;
+			tmos_start_task(id, EV_SCAN, 4000);
+			return ev ^ EV_SCAN;
+		}
+		// the top badge of a wall sets the time and has nothing to listen for
+		uint8_t r = radio_wanted() && !(wall.count > 1 && wall.place == 1) ?
+				GAPRole_CentralStartDiscovery(DEVDISC_MODE_ALL,
 				FALSE, FALSE) : 1;
 		if (r == SUCCESS) {
 			scanning = 1;
@@ -178,7 +242,7 @@ static uint16_t radio_task(tmosTaskID id, uint16_t ev)
 			// asks again by itself should the end of a scan never be told
 			tmos_start_task(id, EV_SCAN, 16000);
 		} else {
-			if (own[0])
+			if (r != 1)
 				last_err = r;
 			tmos_start_task(id, EV_SCAN, REST_TICKS);
 		}
@@ -193,6 +257,7 @@ void radio_init(void)
 
 	name_load();
 	safe = R8_GLOB_RESET_KEEP == CRASH_KEEP;
+	wall_load();
 	if (safe)
 		return;
 	task = TMOS_ProcessEventRegister(radio_task);
@@ -204,8 +269,6 @@ void radio_init(void)
 	GAPRole_CentralInit();
 	GAPRole_SetParameter(GAPROLE_ADV_EVENT_TYPE, 1, &type);
 	GAPRole_SetParameter(GAPROLE_MAX_SCAN_RES, 1, &res);
-	GAP_SetParamValue(TGAP_DISC_ADV_INT_MIN, ADV_TICKS);
-	GAP_SetParamValue(TGAP_DISC_ADV_INT_MAX, ADV_TICKS);
 	GAP_SetParamValue(TGAP_DISC_SCAN, SCAN_TICKS);
 	GAP_SetParamValue(TGAP_FILTER_ADV_REPORTS, FALSE);
 	name_apply();
@@ -260,6 +323,33 @@ uint8_t radio_usb_cmd(uint8_t *params, uint16_t len)
 		r[12] = p->greeted;
 		memcpy(r + 13, p->addr, 6);
 		memcpy(r + 20, p->name, PEER_NAME_MAX);
+	} else if (op == 4) { // place in a wall: place, count, pitch; all 0: none
+		uint32_t b = 0;
+		uint8_t *p = (uint8_t *)&b;
+		wall_t w = { 0, 0, 0 };
+		if (len >= 4)
+			w = (wall_t){ params[1], params[2], params[3] };
+		if (len < 4 || (w.count && !wall_ok(&w))) {
+			st = 1;
+		} else {
+			p[0] = 'W', p[1] = w.place, p[2] = w.count, p[3] = w.pitch;
+			if (EEPROM_ERASE(WALL_ADDR, EEPROM_PAGE_SIZE))
+				st = 2;
+			else if (EEPROM_WRITE(WALL_ADDR, &b, 4))
+				st = 3;
+			else
+				tmos_set_event(task, EV_NAME);
+		}
+	} else if (op == 5) {
+		uint32_t now = now_ms(), v = wall_time(now);
+		r[6] = wall.place, r[7] = wall.count, r[8] = wall.pitch;
+		r[9] = wall_state.synced;
+		memcpy(r + 10, &wall_state.err, 2);
+		memcpy(r + 12, &wall_state.heard, 2);
+		memcpy(r + 14, &wall_scene, 2);
+		memcpy(r + 16, &v, 4);
+		v = now - wall_state.when;
+		memcpy(r + 20, &v, 4);
 	} else if (op == 3 && len >= 2 && params[1] < 6) {
 		uint32_t b[12]; // the last crash, 12 words at a time
 		EEPROM_READ(CRASH_ADDR + params[1] * 48, b, params[1] == 5 ? 16 : 48);

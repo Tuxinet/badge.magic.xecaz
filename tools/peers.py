@@ -5,6 +5,8 @@
   peers.py /dev/hidrawN --watch SECONDS  the same, every 2 seconds
   peers.py /dev/hidrawN --name NAME      store the name (1 to 16 plain letters); it is sent out by radio from then on
   peers.py /dev/hidrawN --no-name        forget the name; the radio stays off
+  peers.py /dev/hidrawN --wall 1/3       this badge is number 1 (the top one) of 3 that show one picture together
+  peers.py /dev/hidrawN --no-wall        a badge on its own again
   peers.py /dev/hidrawN --crash          the record of the last crash, if there was one
 
 Needs a firmware built with RADIO=1 tools/build-fw.sh.
@@ -35,6 +37,13 @@ def show(fd):
     heard, scans = struct.unpack_from("<HH", a, 8)
     print(f"name {text(a[12:28])!r}  sending {'yes' if a[6] & 1 else 'no'}  listening {'now' if a[6] & 2 else 'resting'}"
           f"{'  RADIO OFF AFTER A CRASH (--crash shows it)' if a[6] & 4 else ''}  packets heard {heard}  scans {scans}  last error 0x{a[7]:02x}")
+    w = ask(fd, 5)
+    if w[7] > 1:
+        err, got, scene, now, age = struct.unpack_from("<hHHII", w, 10)
+        state = "sets the time" if w[6] == 1 else f"in step, last correction {err} ms, {age / 1000:.0f} s ago" if w[9] \
+            else "NOT IN STEP YET"
+        print(f"  wall: badge {w[6]} of {w[7]}, pitch {w[8]}, scene {scene:04x}, time {now}, packets {got}: {state}")
+        return
     for i in range(8):
         p = ask(fd, 2, bytes([i]))
         if p[6]:
@@ -57,12 +66,23 @@ def main():
     ap.add_argument("--watch", type=float, default=0)
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--name")
+    g.add_argument("--wall", metavar="PLACE/COUNT")
+    g.add_argument("--no-wall", action="store_true")
+    ap.add_argument("--pitch", type=int, default=15, help="LED rows from one badge of the wall to the next (11 to 40)")
     g.add_argument("--crash", action="store_true")
     g.add_argument("--no-name", action="store_true")
     a = ap.parse_args()
     if a.name is not None and not (1 <= len(a.name) <= 16 and all(" " <= c <= "~" for c in a.name) and a.name.strip()):
         sys.exit("a name has 1 to 16 plain letters (ASCII)")
     fd = os.open(a.device, os.O_RDWR)
+    if a.wall or a.no_wall:
+        place, count = (int(x) for x in a.wall.split("/")) if a.wall else (0, 0)
+        if a.wall and not (2 <= count <= 6 and 1 <= place <= count and 11 <= a.pitch <= 40):
+            sys.exit("give PLACE/COUNT like 1/3 (2 to 6 badges, 1 is the top one) and a pitch from 11 to 40")
+        st = ask(fd, 4, bytes([place, count, a.pitch if a.wall else 0]))[5]
+        if st:
+            sys.exit(f"the badge refused: status {st}")
+        time.sleep(1)
     if a.crash:
         crash(fd)
         return
