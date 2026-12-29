@@ -15,6 +15,7 @@
 #define STEP_SIZE (20)
 enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
+#define F_TWIN (8) // step flag (view): the picture is drawn a second time, turned the other way, and added
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
 
@@ -122,12 +123,13 @@ int fx_init(const uint8_t *scene, uint32_t len)
  * clockwise by ang, the display's middle at (px, py) quarter pixels from the
  * picture's middle. Every LED is the average of n x n points. */
 static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
-		int32_t ic, int32_t is, int n, int gain, int tile, uint8_t *out);
+		int32_t ic, int32_t is, int n, int gain, int tile, int add, uint8_t *out);
 
+/* add: the result is added to what out already holds (up to full light) */
 static void view(const uint8_t *d, int w, int h, int ls, int ang, int px, int py,
-		int gain, int tile, uint8_t *out)
+		int gain, int tile, int add, uint8_t *out)
 {
-	if (!tile && !ls && !(ang & 1023) && !px && !py && gain == 16 && w == FX_W && h == FX_H) {
+	if (!add && !tile && !ls && !(ang & 1023) && !px && !py && gain == 16 && w == FX_W && h == FX_H) {
 		// the picture as it is: no arithmetic needed
 		for (int i = 0; i < FX_W * FX_H; i++)
 			out[i] = pix(d, w, i, 0);
@@ -140,12 +142,12 @@ static void view(const uint8_t *d, int w, int h, int ls, int ang, int px, int py
 	int32_t ic = (int32_t)(((int64_t)inv * c) >> 14) / n;
 	int32_t is = (int32_t)(((int64_t)inv * s) >> 14) / n;
 	int32_t cu = (w << 15) + (px << 14), cv = (h << 15) + (py << 14);
-	view_points(d, w, h, cu, cv, ic, is, n, gain, tile, out);
+	view_points(d, w, h, cu, cv, ic, is, n, gain, tile, add, out);
 }
 
 FX_RAM
 static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
-		int32_t ic, int32_t is, int n, int gain, int tile, uint8_t *out)
+		int32_t ic, int32_t is, int n, int gain, int tile, int add, uint8_t *out)
 {
 	int wm = w - 1, hm = h - 1; // for a repeating picture
 	int half = n * n / 2, sh = n == 4 ? 4 : 2; // n * n = 1 << sh
@@ -163,7 +165,8 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 			int32_t u0 = cu + ((ax * ic + ay * is) >> 1);
 			int32_t v0 = cv + ((-ax * is + ay * ic) >> 1);
 			if (!tile && (u0 < -reach || u0 > umax || v0 < -reach || v0 > vmax)) {
-				out[y * FX_W + x] = 0;
+				if (!add)
+					out[y * FX_W + x] = 0;
 				continue;
 			}
 			for (int j = 0; j < n; j++) {
@@ -182,6 +185,8 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 			int l = ((gain == 16 ? sum : sum * gain >> 4) + half) >> sh;
 			if (!l && sum && gain > 16)
 				l = 1;
+			if (add)
+				l += out[y * FX_W + x];
 			out[y * FX_W + x] = l > 15 ? 15 : l;
 		}
 	}
@@ -588,7 +593,9 @@ void fx_frame(uint32_t now, uint8_t *out)
 			py = (st[13] * fx_sin(2 * lap)) >> 14;
 			ang += (st[16] * 4 * fx_cos(2 * lap)) >> 14;
 		}
-		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, out);
+		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 0, out);
+		if (st[15] & F_TWIN) // once more, turned the other way, on top
+			view(d, w, h, ls, -ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 1, out);
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
 	}

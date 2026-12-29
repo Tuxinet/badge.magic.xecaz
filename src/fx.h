@@ -43,6 +43,8 @@
  *     15 flags: 1 = the picture repeats in every direction (its sides
  *        must be powers of two); 2 = the picture on top (19) is dimmer
  *        where the step left an LED dark, so the pattern shows through it;
+ *        8 (view) = the picture is drawn a second time, turned the other
+ *        way, and the two are added;
  *        4 (moire and plasma only) = the picture on top runs through from
  *        right to left in 1/16 LED steps: it enters after the ms in bytes
  *        4-5 and has left the ms in bytes 6-7 before the step ends
