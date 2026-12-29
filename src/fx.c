@@ -13,7 +13,7 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE, K_HINGE };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE, K_HINGE, K_SINE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_TWIN (8) // step flag (view): the picture is drawn a second time, turned the other way, and added
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
@@ -75,8 +75,8 @@ static uint32_t fx_exp2(int l)
 static const uint8_t *img(int i, int *w, int *h)
 {
 	const uint8_t *e = sc + 4 + i * 4;
-	*w = e[0];
-	*h = e[1];
+	*w = e[0] | ((e[1] >> 6) << 8); // the height's top two bits belong to the width
+	*h = e[1] & 63;
 	return sc + (e[2] | (e[3] << 8));
 }
 
@@ -97,18 +97,19 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	for (int i = 0; i < scene[0]; i++) {
 		const uint8_t *e = scene + 4 + i * 4;
 		uint32_t off = e[2] | (e[3] << 8);
-		if (!e[0] || !e[1] || off < end || off + (e[0] * e[1] + 1) / 2 > len)
+		uint32_t iw = e[0] | ((e[1] >> 6) << 8), ih = e[1] & 63;
+		if (!iw || !ih || off < end || off + (iw * ih + 1) / 2 > len)
 			return -1;
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_HINGE || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_SINE || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
-		if ((s[0] == K_VIEW || s[0] == K_BURST || s[0] == K_HINGE) && s[1] >= scene[0])
+		if ((s[0] == K_VIEW || s[0] == K_BURST || s[0] == K_HINGE || s[0] == K_SINE) && s[1] >= scene[0])
 			return -1;
 		if (s[0] == K_VIEW && (s[15] & F_TILE)) { // repeating needs sides that are powers of two
 			const uint8_t *e = scene + 4 + s[1] * 4;
-			if ((e[0] & (e[0] - 1)) || (e[1] & (e[1] - 1)))
+			if ((e[0] & (e[0] - 1)) || (e[1] & (e[1] - 1)) || e[1] > 63)
 				return -1;
 		}
 	}
@@ -196,18 +197,24 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
  * seen in perspective. For each of the 2 * FX_W half LED columns: us =
  * where it looks at the picture (1/16 pixel, below 0: nowhere), ks = how
  * many pixels one LED covers upwards there (Q8); for each LED column sh =
- * its light (16 = full). Every LED is the average of 2 x 2 points. */
+ * its light (16 = full). vs, if given: which row of the picture (Q8) is on
+ * the display's middle line there, else the picture's middle. Every LED is
+ * the average of 2 x 2 points, each taken between two pixels side by side,
+ * so that a picture sliding sideways does not jump. */
 FX_RAM
 static void hinge_points(const uint8_t *d, int w, int h, const int16_t *us,
-		const int16_t *ks, const uint8_t *sh, uint8_t *out)
+		const int16_t *ks, const int16_t *vs, const uint8_t *sh, uint8_t *out)
 {
 	for (int x = 0; x < FX_W; x++) {
-		int iu[2], kk[2];
+		int iu[2], fu[2], kk[2], vm[2];
 		for (int i = 0; i < 2; i++) {
-			iu[i] = us[2 * x + i] < 0 ? -1 : us[2 * x + i] >> 4;
+			int u = us[2 * x + i];
+			iu[i] = u < 0 ? -1 : u >> 4;
+			fu[i] = u & 15;
 			if (iu[i] >= w)
 				iu[i] = -1;
 			kk[i] = ks[2 * x + i];
+			vm[i] = vs ? vs[2 * x + i] : h * 128;
 		}
 		for (int y = 0; y < FX_H; y++) {
 			int sum = 0;
@@ -216,11 +223,14 @@ static void hinge_points(const uint8_t *d, int w, int h, const int16_t *us,
 				if (iu[i] < 0)
 					continue;
 				int dy = 4 * y + 2 * (k >> 1) + 1 - 2 * FX_H; // quarter LEDs from the middle line
-				int iv = (h * 128 + ((dy * kk[i]) >> 2)) >> 8;
-				if (iv >= 0 && iv < h)
-					sum += pix(d, w, iu[i], iv);
+				int iv = (vm[i] + ((dy * kk[i]) >> 2)) >> 8;
+				if (iv >= 0 && iv < h) {
+					sum += pix(d, w, iu[i], iv) * (16 - fu[i]);
+					if (iu[i] + 1 < w)
+						sum += pix(d, w, iu[i] + 1, iv) * fu[i];
+				}
 			}
-			int l = (sum * sh[x] + 32) >> 6;
+			int l = (sum * sh[x] + 512) >> 10;
 			out[y * FX_W + x] = l > 15 ? 15 : l;
 		}
 	}
@@ -675,7 +685,28 @@ void fx_frame(uint32_t now, uint8_t *out)
 				sh[sx >> 1] = (l * gain) >> 4;
 			}
 		}
-		hinge_points(d, w, h, us, ks, sh, out);
+		hinge_points(d, w, h, us, ks, 0, sh, out);
+	}
+	if (st[0] == K_SINE) {
+		/* the picture (a line of text) runs through from right to left
+		 * during the step, riding on a wave that runs along the display */
+		int16_t us[2 * FX_W], ks[2 * FX_W], vs[2 * FX_W];
+		uint8_t sh[FX_W];
+		int zq = st[16] ? st[16] : 45, gain = st[18] ? st[18] : 16;
+		int amp = st[12], wl = st[13] ? st[13] : 22, sp = st[14] ? st[14] : 8;
+		// way to go, 1/16 LED: the display's width and the picture's
+		int32_t p = (int32_t)(((uint64_t)t * (FX_W * 16 + (w * 16 * zq >> 6) + 16)) / dur);
+		int astep = (1024 << 8) / (wl * 4), a0 = (int)(t * sp >> 3);
+		for (int sx = 0; sx < 2 * FX_W; sx++) {
+			// 1/16 LED from the picture's left edge, then 1/16 pixel
+			int32_t u = ((2 * sx + 1) * 4 - (FX_W * 16 - p)) * 64 / zq;
+			us[sx] = u < 0 || u > 32000 ? -1 : u;
+			ks[sx] = 16384 / zq;
+			int off = (amp * fx_sin(a0 + (((2 * sx + 1) * astep) >> 8))) >> 14; // 1/16 LED upwards
+			vs[sx] = h * 128 + off * 1024 / zq;
+			sh[sx >> 1] = gain;
+		}
+		hinge_points(d, w, h, us, ks, vs, sh, out);
 	}
 	if (st[0] == K_WAVE) {
 		int cell = st[12] ? st[12] : 8, sp = st[14] ? st[14] : 8;
