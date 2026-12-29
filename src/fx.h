@@ -37,7 +37,11 @@
  *        7 chequered board stretched up and down by a wave running along
  *        it (12 = side of a square in half LEDs, 13 = brightness,
  *        14 = speed, 8 = normal, 16 = strength of the wave, 256 = full;
- *        and 19)
+ *        and 19),
+ *        8 the picture (1) swings like a door about the upright line
+ *        through its middle, in perspective (12 = furthest angle in
+ *        1/1024 turns, 13 = the viewer's distance in LEDs, 14 = number of
+ *        swings to and fro, 16 = size, 64 = life size, 18 and 19)
  *     1  picture
  *     2  duration in ms (16 bit)
  *     4  zoom at the start, 6 at the end: log2(zoom) * 256, signed 16 bit

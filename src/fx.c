@@ -13,7 +13,7 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE, K_HINGE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_TWIN (8) // step flag (view): the picture is drawn a second time, turned the other way, and added
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
@@ -102,9 +102,9 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_WAVE || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_HINGE || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
-		if ((s[0] == K_VIEW || s[0] == K_BURST) && s[1] >= scene[0])
+		if ((s[0] == K_VIEW || s[0] == K_BURST || s[0] == K_HINGE) && s[1] >= scene[0])
 			return -1;
 		if (s[0] == K_VIEW && (s[15] & F_TILE)) { // repeating needs sides that are powers of two
 			const uint8_t *e = scene + 4 + s[1] * 4;
@@ -187,6 +187,40 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 				l = 1;
 			if (add)
 				l += out[y * FX_W + x];
+			out[y * FX_W + x] = l > 15 ? 15 : l;
+		}
+	}
+}
+
+/* The picture on a door that hangs on a line down the display's middle,
+ * seen in perspective. For each of the 2 * FX_W half LED columns: us =
+ * where it looks at the picture (1/16 pixel, below 0: nowhere), ks = how
+ * many pixels one LED covers upwards there (Q8); for each LED column sh =
+ * its light (16 = full). Every LED is the average of 2 x 2 points. */
+FX_RAM
+static void hinge_points(const uint8_t *d, int w, int h, const int16_t *us,
+		const int16_t *ks, const uint8_t *sh, uint8_t *out)
+{
+	for (int x = 0; x < FX_W; x++) {
+		int iu[2], kk[2];
+		for (int i = 0; i < 2; i++) {
+			iu[i] = us[2 * x + i] < 0 ? -1 : us[2 * x + i] >> 4;
+			if (iu[i] >= w)
+				iu[i] = -1;
+			kk[i] = ks[2 * x + i];
+		}
+		for (int y = 0; y < FX_H; y++) {
+			int sum = 0;
+			for (int k = 0; k < 4; k++) {
+				int i = k & 1;
+				if (iu[i] < 0)
+					continue;
+				int dy = 4 * y + 2 * (k >> 1) + 1 - 2 * FX_H; // quarter LEDs from the middle line
+				int iv = (h * 128 + ((dy * kk[i]) >> 2)) >> 8;
+				if (iv >= 0 && iv < h)
+					sum += pix(d, w, iu[i], iv);
+			}
+			int l = (sum * sh[x] + 32) >> 6;
 			out[y * FX_W + x] = l > 15 ? 15 : l;
 		}
 	}
@@ -608,6 +642,40 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int c2y = FX_H + ((12 * fx_sin(3 * a + 150)) >> 14);
 		int wd = st[12] ? st[12] : 6;
 		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
+	}
+	if (st[0] == K_HINGE) {
+		/* the picture swings like a door about the upright line through
+		 * its middle: first its left side comes towards the viewer,
+		 * then its right side, st[14] times; what is nearer is larger
+		 * and brighter */
+		int16_t us[2 * FX_W], ks[2 * FX_W];
+		uint8_t sh[FX_W];
+		int amax = st[12] ? st[12] : 142, dq = (st[13] ? st[13] : 60) * 4; // viewer's distance, quarter LEDs
+		int zq = st[16] ? st[16] : 48, gain = st[18] ? st[18] : 16;
+		int th = (amax * fx_sin((int)((t * 1024 * (st[14] ? st[14] : 2)) / dur))) >> 14;
+		int sn = fx_sin(th), cs = fx_cos(th);
+		for (int sx = 0; sx < 2 * FX_W; sx++) {
+			int xs = 2 * sx + 1 - 2 * FX_W; // quarter LEDs from the middle
+			int den = (dq * cs - xs * sn) >> 6; // Q8
+			us[sx] = -1;
+			ks[sx] = 0;
+			int k = 256;
+			if (den > 0) {
+				int u = (xs * dq * 256) / den; // on the door, quarter LEDs
+				k = ((dq + ((u * sn) >> 14)) * 256) / dq; // 256 at the hinge, less when nearer
+				int pu = w * 8 + (u * 256) / zq;
+				if (u > -2000 && u < 2000 && pu >= 0 && pu < 32000 && k > 0) {
+					us[sx] = pu;
+					ks[sx] = (k * 64) / zq;
+				}
+			}
+			if (sx & 1) {
+				int l = 13 - (((k - 256) * 24) >> 8);
+				l = l < 3 ? 3 : l > 16 ? 16 : l;
+				sh[sx >> 1] = (l * gain) >> 4;
+			}
+		}
+		hinge_points(d, w, h, us, ks, sh, out);
 	}
 	if (st[0] == K_WAVE) {
 		int cell = st[12] ? st[12] : 8, sp = st[14] ? st[14] : 8;
