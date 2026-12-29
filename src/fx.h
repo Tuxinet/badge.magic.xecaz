@@ -24,9 +24,13 @@
  *     8  angle at the start, 10 at the end: 1/1024 turns, signed, clockwise
  *     12 pan width, 13 pan height in quarter pixels, 14 laps: the view
  *        moves over the picture in a lying figure 8, laps times
+ *     15 flags: 1 = the picture repeats in every direction (its sides
+ *        must be powers of two)
  *     16 rock: the angle swings by this much (1/256 turns) twice per lap
  *     17 glitch strength 0..3
  *     18 gain in 1/16 (0 = 16 = none): thin lines lose light when turned or shrunk
+ *     19 a second picture (its number + 1) on top, still and in the
+ *        middle: its lit pixels replace what the step drew
  */
 int fx_init(const uint8_t *scene, uint32_t len); // 0 = scene accepted
 void fx_frame(uint32_t now_ms, uint8_t *out);   // FX_W * FX_H levels 0..15, row by row

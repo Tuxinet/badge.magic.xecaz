@@ -14,6 +14,7 @@
 
 #define STEP_SIZE (20)
 enum { K_DARK, K_VIEW, K_BURST };
+#define F_TILE (1) // step flag: the picture repeats in every direction
 
 static const uint8_t *sc;
 static uint8_t nimg, nsteps;
@@ -98,8 +99,13 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_BURST || s[1] >= scene[0] || !(s[2] | s[3]))
+		if (s[0] > K_BURST || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
+		if (s[15] & F_TILE) { // repeating needs sides that are powers of two
+			const uint8_t *e = scene + 4 + s[1] * 4;
+			if ((e[0] & (e[0] - 1)) || (e[1] & (e[1] - 1)))
+				return -1;
+		}
 	}
 	sc = scene;
 	nimg = scene[0];
@@ -112,12 +118,12 @@ int fx_init(const uint8_t *scene, uint32_t len)
  * clockwise by ang, the display's middle at (px, py) quarter pixels from the
  * picture's middle. Every LED is the average of n x n points. */
 static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
-		int32_t ic, int32_t is, int n, int gain, uint8_t *out);
+		int32_t ic, int32_t is, int n, int gain, int tile, uint8_t *out);
 
 static void view(const uint8_t *d, int w, int h, int ls, int ang, int px, int py,
-		int gain, uint8_t *out)
+		int gain, int tile, uint8_t *out)
 {
-	if (!ls && !(ang & 1023) && !px && !py && gain == 16 && w == FX_W && h == FX_H) {
+	if (!tile && !ls && !(ang & 1023) && !px && !py && gain == 16 && w == FX_W && h == FX_H) {
 		// the picture as it is: no arithmetic needed
 		for (int i = 0; i < FX_W * FX_H; i++)
 			out[i] = pix(d, w, i, 0);
@@ -130,13 +136,14 @@ static void view(const uint8_t *d, int w, int h, int ls, int ang, int px, int py
 	int32_t ic = (int32_t)(((int64_t)inv * c) >> 14) / n;
 	int32_t is = (int32_t)(((int64_t)inv * s) >> 14) / n;
 	int32_t cu = (w << 15) + (px << 14), cv = (h << 15) + (py << 14);
-	view_points(d, w, h, cu, cv, ic, is, n, gain, out);
+	view_points(d, w, h, cu, cv, ic, is, n, gain, tile, out);
 }
 
 FX_RAM
 static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
-		int32_t ic, int32_t is, int n, int gain, uint8_t *out)
+		int32_t ic, int32_t is, int n, int gain, int tile, uint8_t *out)
 {
+	int wm = w - 1, hm = h - 1; // for a repeating picture
 	int half = n * n / 2, sh = n == 4 ? 4 : 2; // n * n = 1 << sh
 	/* how far one LED reaches in the picture, with a pixel to spare: an LED
 	 * whose first point lies further outside than this stays dark unseen */
@@ -151,7 +158,7 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 			int sum = 0;
 			int32_t u0 = cu + ((ax * ic + ay * is) >> 1);
 			int32_t v0 = cv + ((-ax * is + ay * ic) >> 1);
-			if (u0 < -reach || u0 > umax || v0 < -reach || v0 > vmax) {
+			if (!tile && (u0 < -reach || u0 > umax || v0 < -reach || v0 > vmax)) {
 				out[y * FX_W + x] = 0;
 				continue;
 			}
@@ -160,7 +167,9 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 				int32_t v = cv + ((-ax * is + (ay + 2 * j) * ic) >> 1);
 				for (int i = 0; i < n; i++) {
 					int iu = u >> 16, iv = v >> 16;
-					if (iu >= 0 && iu < w && iv >= 0 && iv < h)
+					if (tile)
+						sum += pix(d, w, iu & wm, iv & hm);
+					else if (iu >= 0 && iu < w && iv >= 0 && iv < h)
 						sum += pix(d, w, iu, iv);
 					u += ic;
 					v -= is;
@@ -317,8 +326,24 @@ void fx_frame(uint32_t now, uint8_t *out)
 			py = (st[13] * fx_sin(2 * lap)) >> 14;
 			ang += (st[16] * 4 * fx_cos(2 * lap)) >> 14;
 		}
-		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, out);
+		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, out);
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
+	}
+	if (st[19] && st[0] != K_DARK) {
+		/* a second picture on top, still and in the middle: its lit
+		 * pixels replace what is underneath */
+		int ow, oh;
+		const uint8_t *o = img(st[19] - 1, &ow, &oh);
+		int ox = (FX_W - ow) / 2, oy = (FX_H - oh) / 2;
+		for (int y = 0; y < oh; y++) {
+			if (y + oy < 0 || y + oy >= FX_H)
+				continue;
+			for (int x = 0; x < ow; x++) {
+				int l = pix(o, ow, x, y);
+				if (l && x + ox >= 0 && x + ox < FX_W)
+					out[(y + oy) * FX_W + x + ox] = l;
+			}
+		}
 	}
 }
