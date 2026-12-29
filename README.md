@@ -21,6 +21,9 @@ this at your own risk.
   there is a small one of our own (`fw/src/sched.c`). The image is 45 KB instead of about 200 KB.
 - Keys: KEY1 short shows the speed ("FF MM": pictures in the last second, slowest picture in ms), KEY2 long
   switches off, KEY1 wakes.
+- KEY1 works on both wirings of these boards: the key pulling its pin (PA1) to the supply, or to ground as on
+  newer boards (FOSSASIA issue #213, where KEY1 did nothing). The firmware finds out by itself which one it is
+  on; `tools/keyprobe.py` shows what it found.
 
 ## Folders
 
@@ -45,7 +48,8 @@ tools/build-fw.sh          # = make KEY_COUNT=2 LED_PIN_T_B6=1 ..., output in fw
 ```
 
 That board is printed `B1144C_250901`: two buttons, USB-C, LED line T on PB6. Other boards need other settings
-(see `fw/README.md` and the Makefile).
+(see `fw/README.md` and the Makefile). The same image also runs on a second badge of this kind whose KEY1 is
+wired the other way round (pulling to ground).
 
 ## Getting it onto a badge
 

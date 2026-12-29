@@ -635,6 +635,7 @@ static uint8_t rom_area_op(int upd, int op, uint8_t *params, uint16_t len)
 /* A new firmware over USB (magic "xupd"; not reachable over Bluetooth,
  * where anybody in range could send it). The first byte is the op; with
  * bit 7 set the badge answers with a report "xupd", op, status. */
+static uint8_t boot_reset; // R8_RESET_STATUS as main() found it
 uint8_t fw_update_cmd(uint8_t *params, uint16_t len)
 {
 	static uint8_t r[64];
@@ -648,6 +649,23 @@ uint8_t fw_update_cmd(uint8_t *params, uint16_t len)
 		memcpy(r, "xupd", 4);
 		r[4] = params[0] & 0x7f;
 		r[5] = st;
+		if (r[4] == 8) { /* probe: why the chip last started, and the pins.
+			 * and what the scan of KEY1's pin has found. */
+			uint32_t v;
+			r[5] = 0;
+			r[6] = boot_reset;
+			v = R32_PA_PIN;  memcpy(r + 8, &v, 4);
+			v = R32_PB_PIN;  memcpy(r + 12, &v, 4);
+			v = R32_PA_DIR;  memcpy(r + 16, &v, 4);
+			v = R32_PB_DIR;  memcpy(r + 20, &v, 4);
+			r[7] = key1_line;  // 0 loose, 1 held low, 2 held high
+			r[24] = key1_idle;
+			r[25] = key1_kind;
+			r[26] = key1_now;
+			v = 0xffffffff;
+			EEPROM_READ(KEY1_KIND_ADDR, &v, 1);
+			r[27] = (uint8_t)v;
+		}
 		hiddev_fill_IN(r, sizeof(r));
 	}
 	return st;
@@ -941,6 +959,7 @@ void handle_after_rx()
 
 int main()
 {
+	boot_reset = R8_RESET_STATUS;
 	SetSysClock(CLK_SOURCE_PLL_60MHz);
 	
 	debug_init();
