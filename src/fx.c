@@ -185,6 +185,36 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 	}
 }
 
+/* Whole root of v. */
+static inline __attribute__((always_inline)) uint32_t root(uint32_t v)
+{
+	uint32_t r = 0, b = 1 << 14;
+	while (b) {
+		if (v >= r + b) {
+			v -= r + b;
+			r = (r >> 1) + b;
+		} else {
+			r >>= 1;
+		}
+		b >>= 2;
+	}
+	return r;
+}
+
+/* The whole root of v, given the root r of a value close to v: along a row
+ * the distance to a point changes little from one LED to the next, so this
+ * takes a step or two where root() takes eight rounds. (Measured
+ * 2026-12-29: with root() for every point the moire drew only 40 pictures
+ * a second.) */
+static inline __attribute__((always_inline)) uint32_t root_near(uint32_t r, uint32_t v)
+{
+	while ((r + 1) * (r + 1) <= v)
+		r++;
+	while (r * r > v)
+		r--;
+	return r;
+}
+
 /* Two sets of rings around two wandering middles, one laid over the other:
  * where a ring of one meets a gap of the other the LED is lit. Every LED is
  * the average of 2 x 2 points; all lengths are in half LEDs. recip is
@@ -194,28 +224,29 @@ static void moire_points(int c1x, int c1y, int c2x, int c2y, int recip, int leve
 		uint8_t *out)
 {
 	for (int y = 0; y < FX_H; y++) {
-		for (int x = 0; x < FX_W; x++) {
-			int n = 0;
-			for (int k = 0; k < 4; k++) {
-				int sx = 2 * x + (k & 1), sy = 2 * y + (k >> 1);
-				uint32_t ring = 0;
-				for (int c = 0; c < 2; c++) {
-					int dx = sx - (c ? c2x : c1x), dy = sy - (c ? c2y : c1y);
-					uint32_t v = dx * dx + dy * dy, r = 0, b = 1 << 14;
-					while (b) { // whole root of v
-						if (v >= r + b) {
-							v -= r + b;
-							r = (r >> 1) + b;
-						} else {
-							r >>= 1;
-						}
-						b >>= 2;
-					}
-					ring ^= (r * recip) >> 8;
-				}
-				n += ring & 1;
+		// squared distance and distance of the two points under each
+		// other, to middle 0 and middle 1
+		uint32_t v00, v01, v10, v11, r00, r01, r10, r11;
+		int dy;
+		dy = 2 * y - c1y;     v00 = c1x * c1x + dy * dy; r00 = root(v00);
+		dy = 2 * y + 1 - c1y; v10 = c1x * c1x + dy * dy; r10 = root(v10);
+		dy = 2 * y - c2y;     v01 = c2x * c2x + dy * dy; r01 = root(v01);
+		dy = 2 * y + 1 - c2y; v11 = c2x * c2x + dy * dy; r11 = root(v11);
+		int n = 0;
+		for (int sx = 0; sx < 2 * FX_W; sx++) {
+			n += (((r00 * recip) >> 8) ^ ((r01 * recip) >> 8)) & 1;
+			n += (((r10 * recip) >> 8) ^ ((r11 * recip) >> 8)) & 1;
+			if (sx & 1) {
+				out[y * FX_W + (sx >> 1)] = (n * level + 2) >> 2;
+				n = 0;
 			}
-			out[y * FX_W + x] = (n * level + 2) >> 2;
+			// one half LED to the right
+			int d = 2 * (sx - c1x) + 1;
+			v00 += d; r00 = root_near(r00, v00);
+			v10 += d; r10 = root_near(r10, v10);
+			d = 2 * (sx - c2x) + 1;
+			v01 += d; r01 = root_near(r01, v01);
+			v11 += d; r11 = root_near(r11, v11);
 		}
 	}
 }
@@ -228,17 +259,12 @@ static void plasma_points(const int32_t *ph, int k, int cx, int cy, int level,
 		uint8_t *out)
 {
 	for (int y = 0; y < FX_H; y++) {
+		int dy = 2 * y - cy;
+		uint32_t v = cx * cx + dy * dy, r = root(v); // distance in half LEDs
 		for (int x = 0; x < FX_W; x++) {
-			int dx = 2 * x - cx, dy = 2 * y - cy;
-			uint32_t v = dx * dx + dy * dy, r = 0, b = 1 << 14;
-			while (b) { // whole root of v: distance in half LEDs
-				if (v >= r + b) {
-					v -= r + b;
-					r = (r >> 1) + b;
-				} else {
-					r >>= 1;
-				}
-				b >>= 2;
+			if (x) { // one LED to the right
+				v += 4 * (2 * (x - 1) - cx) + 4;
+				r = root_near(r, v);
 			}
 			int sum = fx_sin_tab[((x * 5 * k + ph[0]) >> 2) & 255]
 				+ fx_sin_tab[((y * 11 * k + ph[1]) >> 2) & 255]
