@@ -13,8 +13,9 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
+#define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
 
 static const uint8_t *sc;
 static uint8_t nimg, nsteps;
@@ -99,7 +100,7 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_BURST || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_MOIRE || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
 		if (s[15] & F_TILE) { // repeating needs sides that are powers of two
 			const uint8_t *e = scene + 4 + s[1] * 4;
@@ -179,6 +180,41 @@ static void view_points(const uint8_t *d, int w, int h, int32_t cu, int32_t cv,
 			if (!l && sum && gain > 16)
 				l = 1;
 			out[y * FX_W + x] = l > 15 ? 15 : l;
+		}
+	}
+}
+
+/* Two sets of rings around two wandering middles, one laid over the other:
+ * where a ring of one meets a gap of the other the LED is lit. Every LED is
+ * the average of 2 x 2 points; all lengths are in half LEDs. recip is
+ * 256 / ring width. */
+FX_RAM
+static void moire_points(int c1x, int c1y, int c2x, int c2y, int recip, int level,
+		uint8_t *out)
+{
+	for (int y = 0; y < FX_H; y++) {
+		for (int x = 0; x < FX_W; x++) {
+			int n = 0;
+			for (int k = 0; k < 4; k++) {
+				int sx = 2 * x + (k & 1), sy = 2 * y + (k >> 1);
+				uint32_t ring = 0;
+				for (int c = 0; c < 2; c++) {
+					int dx = sx - (c ? c2x : c1x), dy = sy - (c ? c2y : c1y);
+					uint32_t v = dx * dx + dy * dy, r = 0, b = 1 << 14;
+					while (b) { // whole root of v
+						if (v >= r + b) {
+							v -= r + b;
+							r = (r >> 1) + b;
+						} else {
+							r >>= 1;
+						}
+						b >>= 2;
+					}
+					ring ^= (r * recip) >> 8;
+				}
+				n += ring & 1;
+			}
+			out[y * FX_W + x] = (n * level + 2) >> 2;
 		}
 	}
 }
@@ -330,6 +366,16 @@ void fx_frame(uint32_t now, uint8_t *out)
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
 	}
+	if (st[0] == K_MOIRE) {
+		// the two middles run on different loops, st[14] times in this step
+		int a = (int)(((uint64_t)t << 10) / dur) * (st[14] ? st[14] : 1);
+		int c1x = FX_W + ((30 * fx_cos(a)) >> 14);
+		int c1y = FX_H + ((14 * fx_sin(2 * a)) >> 14);
+		int c2x = FX_W + ((34 * fx_cos(a + 400)) >> 14);
+		int c2y = FX_H + ((12 * fx_sin(3 * a + 150)) >> 14);
+		int wd = st[12] ? st[12] : 6;
+		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
+	}
 	if (st[19] && st[0] != K_DARK) {
 		/* a second picture on top, still and in the middle: its lit
 		 * pixels replace what is underneath */
@@ -341,8 +387,15 @@ void fx_frame(uint32_t now, uint8_t *out)
 				continue;
 			for (int x = 0; x < ow; x++) {
 				int l = pix(o, ow, x, y);
-				if (l && x + ox >= 0 && x + ox < FX_W)
-					out[(y + oy) * FX_W + x + ox] = l;
+				if (!l || x + ox < 0 || x + ox >= FX_W)
+					continue;
+				uint8_t *q = out + (y + oy) * FX_W + x + ox;
+				/* "through": a lit pixel of the top picture loses part of
+				 * its light where the step left the LED dark, so the
+				 * pattern underneath runs on across the picture */
+				if ((st[15] & F_THROUGH) && l > 1 && !*q)
+					l = l > 8 ? l - 6 : 2;
+				*q = l;
 			}
 		}
 	}

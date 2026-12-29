@@ -16,7 +16,9 @@
  *   4 per picture: width, height, offset of its pixels in the scene (16 bit)
  *     pixels: 4 bits each, row by row, high half of a byte first
  *   then per step 20 bytes:
- *     0  kind: 0 dark, 1 view, 2 burst
+ *     0  kind: 0 dark, 1 view, 2 burst, 3 moire (two sets of rings laid over
+ *        each other; uses 12 = ring width in half LEDs, 13 = brightness
+ *        0..15, 14 = laps of the rings' middles, and 19)
  *     1  picture
  *     2  duration in ms (16 bit)
  *     4  zoom at the start, 6 at the end: log2(zoom) * 256, signed 16 bit
@@ -25,7 +27,8 @@
  *     12 pan width, 13 pan height in quarter pixels, 14 laps: the view
  *        moves over the picture in a lying figure 8, laps times
  *     15 flags: 1 = the picture repeats in every direction (its sides
- *        must be powers of two)
+ *        must be powers of two); 2 = the picture on top (19) is dimmer
+ *        where the step left an LED dark, so the pattern shows through it
  *     16 rock: the angle swings by this much (1/256 turns) twice per lap
  *     17 glitch strength 0..3
  *     18 gain in 1/16 (0 = 16 = none): thin lines lose light when turned or shrunk
