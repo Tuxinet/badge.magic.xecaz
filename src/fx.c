@@ -13,7 +13,7 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
@@ -101,7 +101,7 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_CUBES || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_WAVE || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
 		if ((s[0] == K_VIEW || s[0] == K_BURST) && s[1] >= scene[0])
 			return -1;
@@ -307,6 +307,39 @@ static void tunnel_points(int fx, int fy, const int16_t *ox, const int16_t *oy,
 					o[sx >> 1] = sum; // the upper two points; the lower two follow
 				sum = 0;
 			}
+		}
+	}
+}
+
+/* A chequered board whose squares are stretched upwards and downwards from
+ * the display's middle line by a wave that runs along it: tall squares
+ * where the wave is high, flat ones where it is low. Lengths in half LEDs;
+ * recip = 256 / side of a square, amp = strength of the wave (256 = the
+ * squares' height swings between nothing and double), ph = where the wave
+ * is, drift = how far the board has moved sideways. Every LED is the
+ * average of 2 x 2 points. */
+FX_RAM
+static void wave_points(int recip, int amp, int ph, int drift, int level, uint8_t *out)
+{
+	for (int x = 0; x < FX_W; x++) {
+		uint32_t pu[2];
+		int g[2];
+		for (int i = 0; i < 2; i++) {
+			int sx = 2 * x + i;
+			// squares per half LED upwards, Q8: fewer where the wave is high
+			int s = fx_sin_tab[((sx * 12 + ph) >> 2) & 255]; // Q14
+			g[i] = (recip * (256 - ((amp * s) >> 14))) >> 8;
+			pu[i] = ((uint32_t)((sx + drift) * recip)) >> 8;
+		}
+		for (int y = 0; y < FX_H; y++) {
+			int n = 0;
+			for (int k = 0; k < 4; k++) {
+				int dy = 4 * y + 2 * (k >> 1) + 1 - 2 * FX_H; // quarter LEDs from the middle line
+				// + 64 squares, so that the count below the line is not negative
+				uint32_t pv = (uint32_t)(((dy * g[k & 1]) >> 1) + (64 << 8)) >> 8;
+				n += (pu[k & 1] ^ pv) & 1;
+			}
+			out[y * FX_W + x] = (n * level + 2) >> 2;
 		}
 	}
 }
@@ -569,6 +602,11 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int wd = st[12] ? st[12] : 6;
 		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
 	}
+	if (st[0] == K_WAVE) {
+		int cell = st[12] ? st[12] : 8, sp = st[14] ? st[14] : 8;
+		wave_points(256 / cell, st[16], (int)(t * sp >> 3), (int)(t * sp >> 9),
+				st[13] > 15 ? 15 : st[13], out);
+	}
 	if (st[0] == K_CUBES) {
 		/* two cubes fly at each other, meet in the middle and bounce
 		 * back, st[14] times; each turns its own way */
@@ -637,7 +675,7 @@ void fx_frame(uint32_t now, uint8_t *out)
 		plasma_points(ph, st[12] ? st[12] : 8, FX_W + ((36 * fx_cos(a)) >> 14),
 				FX_H + ((16 * fx_sin(a + a / 2)) >> 14), st[13] > 15 ? 15 : st[13], out);
 	}
-	if (st[19] && (st[15] & F_SCROLL) && (st[0] == K_PLASMA || st[0] == K_MOIRE || st[0] == K_TUNNEL)) {
+	if (st[19] && (st[15] & F_SCROLL) && (st[0] == K_PLASMA || st[0] == K_MOIRE || st[0] == K_TUNNEL || st[0] == K_WAVE)) {
 		/* the top picture runs through from right to left, in steps of
 		 * 1/16 LED: after "wait" ms its first column enters on the right,
 		 * "tail" ms before the end its last one has left on the left */
