@@ -17,6 +17,7 @@ enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE, K_
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_TWIN (8) // step flag (view): the picture is drawn a second time, turned the other way, and added
 #define F_CROSS (16) // step flag (view): the picture flies through from left to right; with F_TWIN the second one from right to left
+#define F_PAN (32) // step flag (view): the view starts off the picture's middle and comes to it as it widens
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
 
@@ -90,7 +91,7 @@ static inline int pix(const uint8_t *d, int w, int x, int y)
 int fx_init(const uint8_t *scene, uint32_t len)
 {
 	sc = 0;
-	if (len < 4 || !scene[1] || scene[0] > 8) // a scene may be without pictures
+	if (len < 4 || !scene[1] || scene[0] > 16) // a scene may be without pictures
 		return -1;
 	uint32_t steps = 4 + scene[0] * 4, end = steps + scene[1] * STEP_SIZE;
 	if (end > len)
@@ -678,22 +679,24 @@ void fx_frame(uint32_t now, uint8_t *out)
 			py = (st[13] * fx_sin(2 * lap)) >> 14;
 			ang += (st[16] * 4 * fx_cos(2 * lap)) >> 14;
 		}
+		if (st[15] & F_PAN) {
+			/* from (st[12], st[13]) half pixels off the picture's middle
+			 * (signed) to the middle, in step with the width of what is
+			 * seen, so the starting point stays in sight while zooming out */
+			int32_t e0 = fx_exp2(-rd16(st + 4)) >> 4, e1 = fx_exp2(-rd16(st + 6)) >> 4;
+			int32_t num = e1 - (int32_t)(fx_exp2(-ls) >> 4), den = e1 - e0;
+			while (den >= (1 << 18) || den <= -(1 << 18))
+				den >>= 1, num >>= 1;
+			int f = den ? (num << 12) / den : 0; // 4096 at the start, 0 at the end
+			f = f < 0 ? 0 : f > 4096 ? 4096 : f;
+			px = ((int8_t)st[12] * 2 * f) >> 12;
+			py = ((int8_t)st[13] * 2 * f) >> 12;
+		}
 		if (st[15] & F_CROSS) // from st[12] quarter pixels left of the middle to as far right
 			px = (st[12] * (2048 - u)) >> 11;
 		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 0, out);
 		if (st[15] & F_TWIN) // once more, turned (and flying) the other way, on top
 			view(d, w, h, ls, -ang, (st[15] & F_CROSS) ? -px : px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 1, out);
-		if (st[15] & F_CROSS) {
-			/* a trail: st[16] fainter ones behind each, st[13] quarter
-			 * pixels apart, the last the faintest */
-			int n = st[16] > 4 ? 4 : st[16], g0 = st[18] ? st[18] : 16;
-			for (int k = 1; k <= n; k++) {
-				int g = (g0 * (n + 1 - k)) / (3 * (n + 1)), pk = px + k * st[13];
-				view(d, w, h, ls, ang, pk, py, g, 0, 1, out);
-				if (st[15] & F_TWIN)
-					view(d, w, h, ls, -ang, -pk, py, g, 0, 1, out);
-			}
-		}
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
 	}

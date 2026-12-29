@@ -62,8 +62,9 @@
  *        way, and the two are added;
  *        16 (view) = the picture flies through from left to right, from
  *        (12) quarter pixels off the middle to as far on the other side;
- *        with 8 the second one flies from right to left; (16) fainter
- *        ones follow each as a trail, (13) quarter pixels apart;
+ *        with 8 the second one flies from right to left;
+ *        32 (view) = the view starts (12), (13) half pixels (signed) off
+ *        the picture's middle and comes to the middle as it widens;
  *        4 (moire and plasma only) = the picture on top runs through from
  *        right to left in 1/16 LED steps: it enters after the ms in bytes
  *        4-5 and has left the ms in bytes 6-7 before the step ends
