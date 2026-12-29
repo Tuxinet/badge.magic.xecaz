@@ -13,7 +13,7 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
@@ -101,7 +101,7 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_TUNNEL || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_CUBES || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
 		if ((s[0] == K_VIEW || s[0] == K_BURST) && s[1] >= scene[0])
 			return -1;
@@ -377,6 +377,76 @@ static void burst(const uint8_t *d, int w, int h, uint32_t t, uint32_t dur, uint
 	}
 }
 
+static void plot(uint8_t *out, int x, int y, int l)
+{
+	if ((unsigned)x < FX_W && (unsigned)y < FX_H && out[y * FX_W + x] < l)
+		out[y * FX_W + x] = l;
+}
+
+/* A line between two points given in 1/16 LED, with the light l. Where it
+ * runs between two LEDs both get their share, so it has no steps. */
+static void line(uint8_t *out, int x0, int y0, int x1, int y1, int l)
+{
+	x0 -= 8, y0 -= 8, x1 -= 8, y1 -= 8; // the LEDs' middles at whole numbers
+	int dx = x1 - x0, dy = y1 - y0, t;
+	int steep = (dy < 0 ? -dy : dy) > (dx < 0 ? -dx : dx);
+	if (steep) {
+		t = x0, x0 = y0, y0 = t;
+		t = x1, x1 = y1, y1 = t;
+	}
+	if (x0 > x1) {
+		t = x0, x0 = x1, x1 = t;
+		t = y0, y0 = y1, y1 = t;
+	}
+	dx = x1 - x0;
+	int grad = dx ? ((y1 - y0) << 12) / dx : 0;
+	for (int x = (x0 + 8) >> 4; x <= (x1 + 8) >> 4; x++) {
+		int y = y0 + (((x * 16 - x0) * grad) >> 12);
+		int yi = y >> 4, f = y & 15;
+		int a = (l * (16 - f) + 8) >> 4, b = (l * f + 8) >> 4;
+		if (steep) {
+			plot(out, yi, x, a);
+			plot(out, yi + 1, x, b);
+		} else {
+			plot(out, x, yi, a);
+			plot(out, x, yi + 1, b);
+		}
+	}
+}
+
+/* A cube of wire, half an edge h (1/16 LED) long, turned by ax, ay, az
+ * about the three axes, its middle cx to the right of the display's.
+ * Seen from 6 h away, so the near side is larger than the far side; near
+ * edges are brighter than far ones. */
+static void cube(uint8_t *out, int cx, int ax, int ay, int az, int h, int level)
+{
+	int px[8], py[8], pz[8];
+	int sa = fx_sin(ax), ca = fx_cos(ax), sb = fx_sin(ay), cb = fx_cos(ay);
+	int sg = fx_sin(az), cg = fx_cos(az);
+
+	for (int v = 0; v < 8; v++) {
+		int x = (v & 1) ? h : -h, y = (v & 2) ? h : -h, z = (v & 4) ? h : -h, t;
+		t = (y * ca - z * sa) >> 14; z = (y * sa + z * ca) >> 14; y = t; // about x
+		t = (x * cb + z * sb) >> 14; z = (z * cb - x * sb) >> 14; x = t; // about y
+		t = (x * cg - y * sg) >> 14; y = (x * sg + y * cg) >> 14; x = t; // about z
+		int k = (6 * h << 10) / (6 * h + z); // nearer is larger
+		px[v] = FX_W * 8 + cx + ((x * k) >> 10);
+		py[v] = FX_H * 8 + ((y * k) >> 10);
+		pz[v] = z;
+	}
+	for (int a = 0; a < 8; a++) {
+		for (int bit = 1; bit < 8; bit <<= 1) {
+			int b = a ^ bit;
+			if (a > b)
+				continue;
+			// the edge's middle is between -1.5 h (near) and 1.5 h (far)
+			int zm = (pz[a] + pz[b]) / 2 + 3 * h / 2;
+			int l = level - (level * 5 * zm) / (24 * h); // far: 3/8 of the light
+			line(out, px[a], py[a], px[b], py[b], l < 2 ? 2 : l > level ? level : l);
+		}
+	}
+}
+
 /* Like a bad signal on a picture tube: for a moment some rows jump
  * sideways, a pair tears, one goes weak or turns to noise, the picture
  * slips a line. Short bursts, clean picture in between. */
@@ -498,6 +568,20 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int c2y = FX_H + ((12 * fx_sin(3 * a + 150)) >> 14);
 		int wd = st[12] ? st[12] : 6;
 		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
+	}
+	if (st[0] == K_CUBES) {
+		/* two cubes fly at each other, meet in the middle and bounce
+		 * back, st[14] times; each turns its own way */
+		int h = st[12] ? st[12] : 38, level = st[13] > 15 ? 15 : st[13];
+		int n = st[14] ? st[14] : 4, sp = st[16] ? st[16] : 8;
+		int c = fx_cos((int)(((uint64_t)t * 512 * n) / dur)); // one half turn per bounce
+		if (c < 0)
+			c = -c;
+		int near = h, far = FX_W * 8 - 2 * h; // at the meeting their corners just pass into each other
+		int cx = near + (((far - near) * c) >> 14);
+		int a = (int)(t * sp >> 5); // 1/1024 turns: a quarter turn a second at sp = 8
+		cube(out, -cx, a * 3 / 2, a * 2, a / 2, h, level);
+		cube(out, cx, 300 - a * 2, 100 - a * 3 / 2, a * 2 / 3, h, level);
 	}
 	if (st[0] == K_TUNNEL) {
 		int16_t ls[8], lc[8];
