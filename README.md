@@ -23,7 +23,7 @@ this at your own risk.
   switches off, KEY1 wakes.
 - KEY1 works on both wirings of these boards: the key pulling its pin (PA1) to the supply, or to ground as on
   newer boards (FOSSASIA issue #213, where KEY1 did nothing). The firmware finds out by itself which one it is
-  on; `tools/keyprobe.py` shows what it found.
+  on; `tools/keyprobe.py` shows what it found. Tested on one badge of each kind: speed readout, off and wake.
 
 ## Folders
 
