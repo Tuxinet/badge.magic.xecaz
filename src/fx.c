@@ -13,8 +13,9 @@
 #endif
 
 #define STEP_SIZE (20)
-enum { K_DARK, K_VIEW, K_BURST, K_MOIRE };
+enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA };
 #define F_TILE (1) // step flag: the picture repeats in every direction
+#define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
 
 static const uint8_t *sc;
@@ -100,7 +101,7 @@ int fx_init(const uint8_t *scene, uint32_t len)
 	}
 	for (int i = 0; i < scene[1]; i++) {
 		const uint8_t *s = scene + steps + i * STEP_SIZE;
-		if (s[0] > K_MOIRE || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
+		if (s[0] > K_PLASMA || s[1] >= scene[0] || !(s[2] | s[3]) || s[19] > scene[0])
 			return -1;
 		if (s[15] & F_TILE) { // repeating needs sides that are powers of two
 			const uint8_t *e = scene + 4 + s[1] * 4;
@@ -215,6 +216,42 @@ static void moire_points(int c1x, int c1y, int c2x, int c2y, int recip, int leve
 				n += ring & 1;
 			}
 			out[y * FX_W + x] = (n * level + 2) >> 2;
+		}
+	}
+}
+
+/* Plasma: four slow waves added up, one along x, one along y, one
+ * slanted and one in rings around a wandering point. Angles in 1/1024
+ * turns; ph holds the four phases, k the size of the waves. */
+FX_RAM
+static void plasma_points(const int32_t *ph, int k, int cx, int cy, int level,
+		uint8_t *out)
+{
+	for (int y = 0; y < FX_H; y++) {
+		for (int x = 0; x < FX_W; x++) {
+			int dx = 2 * x - cx, dy = 2 * y - cy;
+			uint32_t v = dx * dx + dy * dy, r = 0, b = 1 << 14;
+			while (b) { // whole root of v: distance in half LEDs
+				if (v >= r + b) {
+					v -= r + b;
+					r = (r >> 1) + b;
+				} else {
+					r >>= 1;
+				}
+				b >>= 2;
+			}
+			int sum = fx_sin_tab[((x * 5 * k + ph[0]) >> 2) & 255]
+				+ fx_sin_tab[((y * 11 * k + ph[1]) >> 2) & 255]
+				+ fx_sin_tab[(((x + 2 * y) * 3 * k + ph[2]) >> 2) & 255]
+				+ fx_sin_tab[(((int)r * 4 * k + ph[3]) >> 2) & 255];
+			/* sum is -65536..65536 but seldom far from 0: stretch it, so
+			 * that the dark and the bright ends are both reached */
+			sum *= 2;
+			if (sum > 65535)
+				sum = 65535;
+			if (sum < -65536)
+				sum = -65536;
+			out[y * FX_W + x] = ((sum + 65536) * (level + 1)) >> 17;
 		}
 	}
 }
@@ -376,6 +413,43 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int wd = st[12] ? st[12] : 6;
 		moire_points(c1x, c1y, c2x, c2y, 256 / wd, st[13] > 15 ? 15 : st[13], out);
 	}
+	if (st[0] == K_PLASMA) {
+		int sp = st[14] ? st[14] : 8; // speed, 8 = normal
+		int32_t ph[4] = { (int32_t)(t * sp >> 5), -(int32_t)(t * sp * 3 >> 7),
+				(int32_t)(t * sp * 5 >> 8), -(int32_t)(t * sp * 7 >> 8) };
+		int a = (int)(t * sp >> 6);
+		plasma_points(ph, st[12] ? st[12] : 8, FX_W + ((36 * fx_cos(a)) >> 14),
+				FX_H + ((16 * fx_sin(a + a / 2)) >> 14), st[13] > 15 ? 15 : st[13], out);
+	}
+	if (st[19] && (st[15] & F_SCROLL) && (st[0] == K_PLASMA || st[0] == K_MOIRE)) {
+		/* the top picture runs through from right to left, in steps of
+		 * 1/16 LED: after "wait" ms its first column enters on the right,
+		 * "tail" ms before the end its last one has left on the left */
+		int ow, oh;
+		const uint8_t *o = img(st[19] - 1, &ow, &oh);
+		uint32_t wait = st[4] | (st[5] << 8), tail = st[6] | (st[7] << 8);
+		if (wait + tail < dur && t >= wait && t < dur - tail) {
+			// 16ths of an LED between the picture's left edge and the display's
+			int32_t pos = (int32_t)(((uint64_t)(t - wait) * (ow + FX_W) * 16) / (dur - wait - tail))
+					- FX_W * 16;
+			int f = pos & 15, first = pos >> 4; // picture column under display column 0
+			int oy = (FX_H - oh) / 2;
+			for (int y = 0; y < oh; y++) {
+				if (y + oy < 0 || y + oy >= FX_H)
+					continue;
+				uint8_t *q = out + (y + oy) * FX_W;
+				for (int x = 0; x < FX_W; x++) {
+					int c = first + x;
+					int p0 = (c >= 0 && c < ow) ? pix(o, ow, c, y) : 0;
+					int p1 = (c + 1 >= 0 && c + 1 < ow) ? pix(o, ow, c + 1, y) : 0;
+					if (!p0 && !p1)
+						continue; // nothing of the picture here
+					// where the picture is empty the background counts
+					q[x] = ((p0 ? p0 : q[x]) * (16 - f) + (p1 ? p1 : q[x]) * f + 8) >> 4;
+				}
+			}
+		}
+	} else
 	if (st[19] && st[0] != K_DARK) {
 		/* a second picture on top, still and in the middle: its lit
 		 * pixels replace what is underneath */
