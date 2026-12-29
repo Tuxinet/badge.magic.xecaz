@@ -30,7 +30,9 @@
  *        6 two cubes of wire that meet and bounce back (12 = half an
  *        edge in 1/16 LED, 13 = brightness, 14 = number of meetings,
  *        16 = speed of turning, 8 = normal, 17 = 3: a third cube stands
- *        in the middle and is hit from both sides; and 19),
+ *        in the middle and is hit from both sides, 17 = 4: four in a
+ *        row that pass the push on, the outer two half out of the
+ *        display; and 19),
  *        7 chequered board stretched up and down by a wave running along
  *        it (12 = side of a square in half LEDs, 13 = brightness,
  *        14 = speed, 8 = normal, 16 = strength of the wave, 256 = full;

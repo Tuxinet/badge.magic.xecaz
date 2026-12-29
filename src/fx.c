@@ -627,6 +627,30 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int near = three ? 2 * h : h, far = FX_W * 8 - 2 * h;
 		int cx = near + (((far - near) * c) >> 14);
 		int a = (int)(t * sp >> 5); // 1/1024 turns: a quarter turn a second at sp = 8
+		if (st[17] == 4) {
+			/* four in a row, passing the push on like the balls of a
+			 * cradle: the inner two meet in the middle, fly back and
+			 * hit the outer two, which fly out (half out of the
+			 * display), come back and hit the inner two again. All at
+			 * one speed; st[14] rounds. */
+			int rin = 3 * h, din = 2 * h, rout = 5 * h, dout = FX_W * 8 - rout;
+			if (dout < h)
+				dout = h;
+			int total = 2 * (din + dout);
+			int u = (int)(((uint32_t)t * n * total / dur) % total); // below 2^31: t < 65536, n <= 40, total < 704
+			int ci = rin, co = rout;
+			if (u < din)
+				ci = rin - u;
+			else if (u < 2 * din)
+				ci = h + u - din;
+			else if (u < 2 * din + dout)
+				co = rout + u - 2 * din;
+			else
+				co = rout + total - u;
+			cube(out, -co, 500 + a * 5 / 4, 200 - a * 2, a, h, level);
+			cube(out, co, 700 - a * 3 / 2, a * 5 / 4, 350 - a, h, level);
+			cx = ci;
+		}
 		cube(out, -cx, a * 3 / 2, a * 2, a / 2, h, level);
 		cube(out, cx, 300 - a * 2, 100 - a * 3 / 2, a * 2 / 3, h, level);
 		if (three) {
