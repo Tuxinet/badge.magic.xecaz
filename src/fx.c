@@ -253,39 +253,60 @@ static void moire_points(int c1x, int c1y, int c2x, int c2y, int recip, int leve
 	}
 }
 
-/* A tunnel with chequered walls, seen from inside, its far end at (cx, cy)
- * quarter LEDs. Rings: thr[] holds the squared radius of each ring's edge,
- * rising, and lev[n] the light of the squares between edge n - 1 and edge
- * n (far away is dark). Around: a point's square follows from the side of
- * each of nl lines through the far end it is on. No roots, no division.
+/* A tunnel with chequered walls, seen from inside. Lengths in quarter LEDs.
+ * Rings: ring n is a circle around (ox[n], oy[n]) with the squared radius
+ * thr[n]; they lie inside each other, the smallest first, and lev[n] is the
+ * light of the squares between ring n - 1 and ring n (far away is dark).
+ * The small rings sit at the tunnel's far end (fx, fy), the large ones
+ * nearer the display's middle: that is the bend of the tunnel.
+ * Around: a point's square follows from the side of each of nl lines
+ * through the far end it is on.
+ * Kept light (the first version drew 57 pictures a second, 12 ms each):
+ * along a row the ring a point lies in changes seldom, so the search
+ * starts from the last one, and the line tests go on by adding.
  * Every LED is the average of 2 x 2 points. */
 #define TUNNEL_RINGS (16)
 FX_RAM
-static void tunnel_points(int cx, int cy, const uint32_t *thr, const uint8_t *lev,
-		int nr, uint32_t par0, const int16_t *ls, const int16_t *lc, int nl,
-		uint8_t *out)
+static void tunnel_points(int fx, int fy, const int16_t *ox, const int16_t *oy,
+		const uint32_t *thr, const uint8_t *lev, int nr, uint32_t par0,
+		const int16_t *ls, const int16_t *lc, int nl, uint8_t *out)
 {
-	for (int y = 0; y < FX_H; y++) {
-		int dy0 = 4 * y + 1 - cy, dy1 = dy0 + 2, dx = 1 - cx;
-		int sum = 0;
+	for (int sy = 0; sy < 2 * FX_H; sy++) {
+		int py = 2 * sy + 1;
+		int32_t e[8];
+		for (int l = 0; l < nl; l++)
+			e[l] = (1 - fx) * ls[l] - (py - fy) * lc[l];
+		uint8_t *o = out + (sy >> 1) * FX_W;
+		int n = 0, sum = 0;
 		for (int sx = 0; sx < 2 * FX_W; sx++) {
-			for (int j = 0; j < 2; j++) {
-				int dy = j ? dy1 : dy0;
-				uint32_t v = dx * dx + dy * dy, par = par0;
-				int n = 0;
-				while (n < nr && thr[n] <= v)
-					n++;
-				par += n;
-				for (int l = 0; l < nl; l++)
-					par ^= (uint32_t)(dx * ls[l] - dy * lc[l]) >> 31;
-				if (par & 1)
-					sum += lev[n];
+			int px = 2 * sx + 1;
+			// out of ring n: further out; inside ring n - 1: further in
+			while (n < nr) {
+				int dx = px - ox[n], dy = py - oy[n];
+				if ((uint32_t)(dx * dx + dy * dy) < thr[n])
+					break;
+				n++;
 			}
+			while (n > 0) {
+				int dx = px - ox[n - 1], dy = py - oy[n - 1];
+				if ((uint32_t)(dx * dx + dy * dy) >= thr[n - 1])
+					break;
+				n--;
+			}
+			uint32_t par = par0 + n;
+			for (int l = 0; l < nl; l++) {
+				par ^= (uint32_t)e[l] >> 31;
+				e[l] += 2 * ls[l];
+			}
+			if (par & 1)
+				sum += lev[n];
 			if (sx & 1) {
-				out[y * FX_W + (sx >> 1)] = (sum + 2) >> 2;
+				if (sy & 1)
+					o[sx >> 1] = (o[sx >> 1] + sum + 2) >> 2;
+				else
+					o[sx >> 1] = sum; // the upper two points; the lower two follow
 				sum = 0;
 			}
-			dx += 2; // half an LED to the right
 		}
 	}
 }
@@ -482,6 +503,7 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int16_t ls[8], lc[8];
 		uint32_t thr[TUNNEL_RINGS];
 		uint8_t lev[TUNNEL_RINGS + 1];
+		int16_t ox[TUNNEL_RINGS], oy[TUNNEL_RINGS];
 		int nl = st[12] ? (st[12] > 8 ? 8 : st[12]) : 6;
 		int level = st[13] > 15 ? 15 : st[13];
 		int sp = st[14] ? st[14] : 8, tw = (int8_t)st[16];
@@ -490,6 +512,9 @@ void fx_frame(uint32_t now, uint8_t *out)
 			ls[l] = fx_sin(rot + l * 512 / nl);
 			lc[l] = fx_cos(rot + l * 512 / nl);
 		}
+		// the far end wanders in a lying figure 8, st[17] times
+		int a = (int)(((uint64_t)t << 10) / dur) * (st[17] ? st[17] : 1);
+		int fx = 2 * FX_W + ((56 * fx_cos(a)) >> 14), fy = 2 * FX_H + ((12 * fx_sin(2 * a)) >> 14);
 		/* each ring is wider than the one inside it by the same factor,
 		 * chosen so that the squares are as deep as they are wide:
 		 * log2(factor) * 256 = 1160 / nl. They move outwards: flying in. */
@@ -498,17 +523,20 @@ void fx_frame(uint32_t now, uint8_t *out)
 		int nr = 0;
 		for (; nr < TUNNEL_RINGS; nr++) {
 			int lg = (int)(((nr * 256 + (ph & 255)) * step) >> 8); // log2(radius) * 256
-			if (lg >= 7 * 256 + 128) // beyond the display from anywhere on it
+			if (lg >= 7 * 256 + 200) // beyond the display from anywhere on it
 				break;
 			uint32_t r = fx_exp2(lg) >> 16; // quarter LEDs
 			thr[nr] = fx_exp2(2 * lg) >> 16;
 			lev[nr] = r >= 32 ? level : (int)(r * level) >> 5; // full light 8 LEDs out
+			/* a ring's middle: at the far end while it is small, at the
+			 * display's middle once it is 24 LEDs across (lg = 6.5 * 256);
+			 * in between along a curve that leaves the far end gently */
+			int k = lg >= 1664 ? 256 : (lg * lg) / 10816; // 0..256
+			ox[nr] = fx + (((2 * FX_W - fx) * k) >> 8);
+			oy[nr] = fy + (((2 * FX_H - fy) * k) >> 8);
 		}
 		lev[nr] = level;
-		// the far end wanders in a lying figure 8, st[17] times
-		int a = (int)(((uint64_t)t << 10) / dur) * (st[17] ? st[17] : 1);
-		tunnel_points(2 * FX_W + ((48 * fx_cos(a)) >> 14), 2 * FX_H + ((10 * fx_sin(2 * a)) >> 14),
-				thr, lev, nr, ph >> 8, ls, lc, nl, out);
+		tunnel_points(fx, fy, ox, oy, thr, lev, nr, ph >> 8, ls, lc, nl, out);
 	}
 	if (st[0] == K_PLASMA) {
 		int sp = st[14] ? st[14] : 8; // speed, 8 = normal
