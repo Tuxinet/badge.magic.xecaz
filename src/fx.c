@@ -16,6 +16,7 @@
 enum { K_DARK, K_VIEW, K_BURST, K_MOIRE, K_PLASMA, K_TUNNEL, K_CUBES, K_WAVE, K_HINGE, K_SINE };
 #define F_TILE (1) // step flag: the picture repeats in every direction
 #define F_TWIN (8) // step flag (view): the picture is drawn a second time, turned the other way, and added
+#define F_CROSS (16) // step flag (view): the picture flies through from left to right; with F_TWIN the second one from right to left
 #define F_SCROLL (4) // step flag: the picture on top runs through from right to left
 #define F_THROUGH (2) // step flag: what the step drew shows through the picture on top
 
@@ -677,9 +678,11 @@ void fx_frame(uint32_t now, uint8_t *out)
 			py = (st[13] * fx_sin(2 * lap)) >> 14;
 			ang += (st[16] * 4 * fx_cos(2 * lap)) >> 14;
 		}
+		if (st[15] & F_CROSS) // from st[12] quarter pixels left of the middle to as far right
+			px = (st[12] * (2048 - u)) >> 11;
 		view(d, w, h, ls, ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 0, out);
-		if (st[15] & F_TWIN) // once more, turned the other way, on top
-			view(d, w, h, ls, -ang, px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 1, out);
+		if (st[15] & F_TWIN) // once more, turned (and flying) the other way, on top
+			view(d, w, h, ls, -ang, (st[15] & F_CROSS) ? -px : px, py, st[18] ? st[18] : 16, st[15] & F_TILE, 1, out);
 		if (st[17])
 			glitch(st[17] > 3 ? 3 : st[17], now, out);
 	}

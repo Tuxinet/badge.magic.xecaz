@@ -60,6 +60,9 @@
  *        where the step left an LED dark, so the pattern shows through it;
  *        8 (view) = the picture is drawn a second time, turned the other
  *        way, and the two are added;
+ *        16 (view) = the picture flies through from left to right, from
+ *        (12) quarter pixels off the middle to as far on the other side;
+ *        with 8 the second one flies from right to left;
  *        4 (moire and plasma only) = the picture on top runs through from
  *        right to left in 1/16 LED steps: it enters after the ms in bytes
  *        4-5 and has left the ms in bytes 6-7 before the step ends
