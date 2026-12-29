@@ -158,6 +158,8 @@ int legacy_usb_rx(uint8_t *buf, uint16_t len)
 			return stream_grey(buf + 4, len - 4) ? -1 : 0;
 		if (len > 4 && !memcmp(buf, "xgrs", 4)) // store a grey animation
 			return store_grey(buf + 4, len - 4) ? -1 : 0;
+		if (len > 4 && !memcmp(buf, "xupd", 4)) // a new firmware
+			return fw_update_cmd(buf + 4, len - 4) ? -1 : 0;
 		if (memcmp(buf, "wang", 5))
 			return -1;
 

@@ -12,9 +12,6 @@
 #if HW_KEY_COUNT == 4
 #include "auxbtn.h"
 #endif
-#include "game.h"
-#include "flappy.h"
-#include "pong.h"
 
 #include "power.h"
 #include "data.h"
@@ -42,23 +39,6 @@ enum MODES {
 	POWER_OFF,
     MODES_COUNT,
 };
-
-static int menu_cursor=0;
-#define MENU_ITEMS_COUNT 6
-static const char *menu_labels[] = {
-	"ANIMATION",
-	"BT-PAIRING",
-	"CLOCK MODE",
-	"GAMES",
-	"SECURITY",
-	"OFF"
-};
-#define MENU_IDX_ANIMATION 0
-#define MENU_IDX_BLE       1
-#define MENU_IDX_CLOCK     2
-#define MENU_IDX_GAMES     3
-#define MENU_IDX_SECURITY  4
-#define MENU_IDX_OFF       5
 
 #define ANI_BASE_SPEED_T      (200000) // uS
 #define ANI_MARQUE_SPEED_T    (100000) // uS
@@ -90,23 +70,19 @@ static const char *menu_labels[] = {
 /* The big store: the upper half of the code flash, which the firmware
  * (about 190 KiB, from address 0) does not reach. tools/build-fw.sh refuses
  * an image that grows into it. Same layout as in the data flash. */
-#define GREY_ROM_OFFS       (0x38000)
-#define GREY_ROM_END        (0x70000)
 #define GREY_ROM_BLOCK      (4096)
-#define GREY_ROM_MAX        ((GREY_ROM_END - GREY_ROM_OFFS - 8) / GREY_PIC_SIZE)
+/* A new firmware image waits here, behind the scene, until it has been
+ * checked; then fw_apply() copies it over the running one. (Until
+ * 2026-12-29 this was a store for 943 grey pictures.) */
+#define UPD_OFFS            (0x38000)
+#define UPD_END             (0x70000)
 /* Below it, the scene for the effects engine (fx.c): "xfx1", length (16 bit),
  * two zero bytes, then the scene. tools/build-fw.sh keeps the firmware below. */
 #define FX_OFFS             (0x34000)
 #define FX_END              (0x38000)
 #define FX_FRAME_TICKS      (40) // 25 ms: 40 pictures a second
 
-typedef enum {
-    SW_STOPPED,
-    SW_RUNNING,
-} sw_state_t;
 
-static sw_state_t sw_state = SW_STOPPED;
-static uint32_t sw_centiseconds = 0;
 
 static tmosTaskID common_taskid = INVALID_TASK_ID ;
 
@@ -122,9 +98,7 @@ volatile uint16_t grey_fb[3][GREY_PLANES][LED_COLS];
 volatile uint8_t grey_front, grey_on;
 static uint8_t grey_playing; // the stored animation is running
 static uint16_t grey_n, grey_i;
-static uint8_t grey_rom; // the animation playing is the one in the code flash
 static uint8_t grey_fx;  // what is playing is drawn by the effects engine
-static uint8_t grey_skip; // KEY2: 1 = pass over the scene, 2 = and the stored pictures
 static uint8_t fx_ticks;  // time per picture of the scene playing, in system ticks
 /* The engine's finished picture waits here (buffer number + 1) until the
  * display starts its next sweep, so no sweep shows half of two pictures. */
@@ -134,7 +108,6 @@ volatile uint8_t grey_swap;
  * drawing time of that second in ms. */
 static uint8_t fx_stats, fx_fps, fx_ms_max;
 volatile int mode, is_play_sequentially = 1;
-static int clock_active = 0;
 
 __HIGH_CODE
 
@@ -147,18 +120,9 @@ static void mode_setup_normal();
 		R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR; \
 		R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN; \
 	} while (0)
-static void disp_clock();
-static void disp_menu();
 static void grey_play_step();
 static int grey_play_start();
-static void menu_up();
-static void menu_down();
-static void enter_clock_submenu();
-static void disp_stopwatch();
-void return_to_menu();
-static void enter_games_submenu(void);
-static void enter_security_submenu();
-static void bt_pairing_bypass();
+static void back_to_normal();
 
 __HIGH_CODE
 static void bm_transition()
@@ -297,20 +261,8 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 		return events ^ BLE_NEXT_STEP;
 	}
 	
-	if (events & CLOCK_TICK) {
-		disp_clock();
-		return events ^ CLOCK_TICK;
-	}
-
-	if (events & STOPWATCH_TICK) {
-		sw_centiseconds++;
-		disp_stopwatch();
-		return events ^ STOPWATCH_TICK;
-	}
-
 	if (events & BLE_OFF_DONE) {
-		ble_disable_advertise();
-		return_to_menu();
+		back_to_normal();
 		return events ^ BLE_OFF_DONE;
 	}
 
@@ -413,21 +365,7 @@ int grey_key1()
 /* KEY2 pressed while a grey animation plays: go on to the next thing there
  * is to show, in a circle: scene, stored pictures, messages. Returns 0 only
  * when messages are next; the caller then leaves the grey display. */
-int grey_key2()
-{
-	if (!grey_playing || mode != NORMAL)
-		return 0;
-	grey_skip = grey_fx ? 1 : 2;
-	if (grey_play_start())
-		return 1;
-	grey_skip = 0;
-	data_legacy_t header;
-	data_get_header(&header);
-	if (!memcmp(header.header, "wang", 5))
-		return 0;
-	grey_play_start(); // nothing else is stored: stay with what there is
-	return 1;
-}
+
 
 /* Leave the grey display (streamed or stored) and show what the current
  * mode normally shows. Called on any button press and on "leave". */
@@ -443,8 +381,6 @@ void grey_off()
 		start_normal_animation();
 	else if (mode == DOWNLOAD)
 		start_ble_animation();
-	else if (mode == MENU)
-		disp_menu();
 }
 
 /* levels packed 4 bits each (high half of a byte first), column by column,
@@ -462,22 +398,23 @@ static void grey_unpack(int buf, int col, int pairs, const uint8_t *d)
 }
 
 /* number of pictures of a complete stored animation, or 0 */
+
+
+/* KEY2 pressed: while a grey animation plays there is nothing to go on to,
+ * and the press is used up (1) so that it does not end the animation. */
+int grey_key2()
+{
+	return grey_playing && mode == NORMAL;
+}
+
 static int grey_store_count()
 {
 	uint8_t h[8];
-	int n;
-
-	// the code flash is readable like memory
-	memcpy(h, (const void *)GREY_ROM_OFFS, sizeof(h));
-	n = h[4] | (h[5] << 8);
-	grey_rom = !memcmp(h, "xgr1", 4) && n > 0 && n <= GREY_ROM_MAX;
-	if (grey_rom)
-		return n;
 
 	EEPROM_READ(GREY_STORE_OFFS, h, sizeof(h));
 	if (memcmp(h, "xgr1", 4))
 		return 0;
-	n = h[4] | (h[5] << 8);
+	int n = h[4] | (h[5] << 8);
 	return (n > 0 && n <= GREY_PIC_MAX) ? n : 0;
 }
 
@@ -487,10 +424,10 @@ static int grey_play_start()
 	const uint8_t *h = (const uint8_t *)FX_OFFS;
 	int n = 1;
 
-	int fx = grey_skip < 1 && !memcmp(h, "xfx1", 4)
+	int fx = !memcmp(h, "xfx1", 4)
 			&& !fx_init(h + 8, MIN(h[4] | (h[5] << 8), FX_END - FX_OFFS - 8));
 	if (!fx)
-		n = grey_skip < 2 ? grey_store_count() : 0;
+		n = grey_store_count();
 	if (!n)
 		return 0;
 	stop_all_animation();
@@ -571,11 +508,7 @@ static void grey_play_step()
 				used + 2 >= fx_ticks ? 2 : fx_ticks - used);
 		return;
 	}
-	if (grey_rom)
-		memcpy(pic, (const void *)(GREY_ROM_OFFS + 8 + grey_i * GREY_PIC_SIZE),
-				sizeof(pic));
-	else
-		EEPROM_READ(GREY_STORE_OFFS + 8 + grey_i * GREY_PIC_SIZE, pic, sizeof(pic));
+	EEPROM_READ(GREY_STORE_OFFS + 8 + grey_i * GREY_PIC_SIZE, pic, sizeof(pic));
 	grey_unpack(back, 0, LED_COLS / 2, pic + 1);
 	grey_front = back;
 	grey_on = 1;
@@ -598,40 +531,86 @@ static void grey_play_step()
 #define FX_R_END     (10)
 #define FX_R_ERASE   (11)
 
-/* The same for the big store in the code flash (room for GREY_ROM_MAX
- * pictures), ops 4..7:
- *   4                          begin
- *   5, offset (24 bit), n, n bytes   data; offset and n are multiples of 4
- *   6, pictures (16 bit)       end
- *   7                          erase
- * Every address is checked against GREY_ROM_OFFS..GREY_ROM_END before the
- * flash is touched: the firmware itself lives below. Each of these ops is
- * answered over USB with a report "xgrs", op, status (0 = done). */
-static uint8_t store_grey_rom(uint8_t *params, uint16_t len)
+/* Copy a checked image from the waiting area over the running firmware and
+ * restart. Runs from RAM with every interrupt off, and calls nothing that
+ * lives in the flash. If the power fails in here the badge has no firmware
+ * and needs the bootloader (KEY2 + short on C3) once more. */
+__HIGH_CODE
+__attribute__((noinline, noreturn, optimize("no-tree-loop-distribute-patterns",
+		"no-delete-null-pointer-checks", "no-isolate-erroneous-paths-dereference")))
+static void fw_apply(const volatile uint32_t *src, uint32_t len)
+{
+	static uint32_t page[64];
+
+	for (uint32_t a = 0; a < len; a += GREY_ROM_BLOCK) {
+		uint32_t n = len - a < GREY_ROM_BLOCK ? len - a : GREY_ROM_BLOCK;
+		for (int try = 0; try < 4; try++) {
+			FLASH_ROM_ERASE(a, GREY_ROM_BLOCK);
+			for (uint32_t o = 0; o < n; o += sizeof(page)) {
+				for (uint32_t i = 0; i < 64; i++)
+					page[i] = src[(a + o) / 4 + i];
+				FLASH_ROM_WRITE(a + o, page, sizeof(page));
+			}
+			uint32_t bad = 0;
+			for (uint32_t i = 0; i < n / 4; i++)
+				bad |= ((const volatile uint32_t *)a)[i] ^ src[a / 4 + i];
+			if (!bad)
+				break;
+		}
+	}
+	SYS_ResetExecute();
+	while (1)
+		;
+}
+
+static uint32_t crc32_rom(const uint8_t *p, uint32_t n)
+{
+	uint32_t c = 0xffffffff;
+	while (n--) {
+		c ^= *p++;
+		for (int k = 0; k < 8; k++)
+			c = (c >> 1) ^ (0xedb88320 & -(c & 1));
+	}
+	return ~c;
+}
+
+/* Two areas of the code flash are written over USB or Bluetooth piece by
+ * piece: the effects scene (store_grey ops 8..11) and, over USB only, a new
+ * firmware image (magic "xupd", ops 0..3). op here: 0 begin, 1 data, 2 end,
+ * 3 erase.
+ *   begin
+ *   data:  offset (24 bit), n, n bytes; offset and n are multiples of 4
+ *   end:   scene: length (16 bit). Firmware: length (32 bit, a multiple of
+ *          256), CRC-32 (32 bit); if both fit what was received, the image
+ *          replaces the running firmware and the badge restarts.
+ *   erase
+ * Every address is checked against the area before the flash is touched.
+ * Status: 0 done, 1 refused, 2 erase failed, 3 write failed, 4 read back
+ * differs, 5 length or CRC of the image wrong, 6 not an image. */
+static uint8_t rom_area_op(int upd, int op, uint8_t *params, uint16_t len)
 {
 	static uint32_t erased_upto; // 0: no upload in progress
 	static uint32_t base, end;   // the area of that upload
 	static uint32_t buf[14]; // the flash functions want an aligned source
-	int fx = params[0] >= FX_R_BEGIN;
-	int op = fx ? params[0] - 4 : params[0];
+	uint32_t my_base = upd ? UPD_OFFS : FX_OFFS;
 
 	switch (op) {
-	case GREY_R_BEGIN:
-	case GREY_R_ERASE:
-		if (grey_playing)
+	case 0:
+	case 3:
+		if (!upd && grey_playing)
 			grey_off();
-		base = fx ? FX_OFFS : GREY_ROM_OFFS;
-		end = fx ? FX_END : GREY_ROM_END;
+		base = my_base;
+		end = upd ? UPD_END : FX_END;
 		erased_upto = 0;
 		if (FLASH_ROM_ERASE(base, GREY_ROM_BLOCK))
 			return 2;
-		if (op == GREY_R_BEGIN)
+		if (op == 0)
 			erased_upto = base + GREY_ROM_BLOCK;
-		else if (mode == NORMAL) // show what is left: stored pictures, if any
+		else if (!upd && mode == NORMAL) // show what is left
 			grey_play_start();
 		return 0;
-	case GREY_R_DATA: {
-		if (len < 5 || !erased_upto || base != (fx ? FX_OFFS : GREY_ROM_OFFS))
+	case 1: {
+		if (len < 5 || !erased_upto || base != my_base)
 			return 1;
 		uint32_t addr = base + 8
 				+ (params[1] | (params[2] << 8) | ((uint32_t)params[3] << 16));
@@ -651,26 +630,62 @@ static uint8_t store_grey_rom(uint8_t *params, uint16_t len)
 			return 3;
 		return memcmp((const void *)addr, buf, n) ? 4 : 0;
 	}
-	case GREY_R_END: {
-		if (len < 3 || !erased_upto || base != (fx ? FX_OFFS : GREY_ROM_OFFS))
+	case 2: {
+		if (len < (upd ? 9 : 3) || !erased_upto || base != my_base)
 			return 1;
-		// pictures: how many; scene: its length in bytes
+		if (upd) {
+			uint32_t n, crc;
+			memcpy(&n, params + 1, 4);
+			memcpy(&crc, params + 5, 4);
+			if (n < 0x1000 || n > FX_OFFS || (n & 255)
+					|| base + 8 + n > erased_upto
+					|| crc32_rom((const uint8_t *)base + 8, n) != crc)
+				return 5;
+			// every image begins with a jump (jal) to its start code
+			if ((*(const uint32_t *)(base + 8) & 0x7f) != 0x6f)
+				return 6;
+			erased_upto = 0;
+			stop_all_animation();
+			PFIC->IRER[0] = 0xffffffff;
+			PFIC->IRER[1] = 0xffffffff;
+			leds_releaseall();
+			fw_apply((const volatile uint32_t *)(base + 8), n);
+		}
 		uint32_t n = params[1] | (params[2] << 8);
-		uint32_t bytes = fx ? n : n * GREY_PIC_SIZE;
-		if (!n || (!fx && n > GREY_ROM_MAX) || base + 8 + bytes > erased_upto)
+		if (!n || base + 8 + n > erased_upto)
 			return 1;
-		memcpy(buf, fx ? "xfx1" : "xgr1", 4);
+		memcpy(buf, "xfx1", 4);
 		buf[1] = n;
 		erased_upto = 0;
 		if (FLASH_ROM_WRITE(base, buf, 8))
 			return 3;
-		grey_skip = 0;
 		if (mode == NORMAL)
 			grey_play_start();
 		return 0;
 	}
 	}
 	return 1;
+}
+
+/* A new firmware over USB (magic "xupd"; not reachable over Bluetooth,
+ * where anybody in range could send it). The first byte is the op; with
+ * bit 7 set the badge answers with a report "xupd", op, status. */
+uint8_t fw_update_cmd(uint8_t *params, uint16_t len)
+{
+	static uint8_t r[64];
+
+	if (len < 1)
+		return 1;
+	uint8_t st = (params[0] & 0x7f) <= 3 ?
+			rom_area_op(1, params[0] & 0x7f, params, len) : 1;
+	if (params[0] & 0x80) {
+		memset(r, 0, sizeof(r));
+		memcpy(r, "xupd", 4);
+		r[4] = params[0] & 0x7f;
+		r[5] = st;
+		hiddev_fill_IN(r, sizeof(r));
+	}
+	return st;
 }
 
 /* Store a grey animation (next-gen BLE command 0x0a, USB magic "xgrs"):
@@ -685,15 +700,10 @@ uint8_t store_grey(uint8_t *params, uint16_t len)
 
 	if (len < 1)
 		return -1;
-	if (params[0] >= GREY_R_BEGIN && params[0] <= FX_R_ERASE) {
-		static uint8_t r[64];
-		memset(r, 0, sizeof(r));
-		memcpy(r, "xgrs", 4);
-		r[4] = params[0];
-		r[5] = store_grey_rom(params, len);
-		hiddev_fill_IN(r, sizeof(r));
-		return r[5];
-	}
+	if (params[0] >= FX_R_BEGIN && params[0] <= FX_R_ERASE)
+		return rom_area_op(0, params[0] - FX_R_BEGIN, params, len);
+	if (params[0] >= GREY_R_BEGIN)
+		return 1; // the big picture store is gone
 	switch (params[0]) {
 	case GREY_S_BEGIN:
 	case GREY_S_ERASE:
@@ -872,359 +882,15 @@ static void disp_auth_code(uint16_t code)
 	fb_puts(buf, 4, 8, 2);   // centered on 44-col display, row 2
 }
 
-static void disp_clock()
-{
-    uint16_t year, month, day, hour, minute, second;
-    RTC_GetTime(&year, &month, &day, &hour, &minute, &second);
-    memset(fb, 0, sizeof(fb));
-
-    char buf[6];
-    buf[0] = '0' + hour / 10;
-    buf[1] = '0' + hour % 10;
-    buf[2] = ':';
-    buf[3] = '0' + minute / 10;
-    buf[4] = '0' + minute % 10;
-    buf[5] = '\0';
-
-    fb_puts(buf, 5, 2, 2);
-}
-
-static void disp_menu()
-{
-    memset(fb, 0, sizeof(fb));
-
-    int page = menu_cursor / 2;
-    int item0 = page * 2;
-    int item1 = page * 2 + 1;
-
-    // top item
-    if (menu_cursor == item0)
-        fb_putchar_small('>', 0, 0);
-    fb_puts_small((char *)menu_labels[item0],
-                  strlen(menu_labels[item0]), 4, 0);
-
-    // bottom item
-    if (item1 < MENU_ITEMS_COUNT) {
-        if (menu_cursor == item1)
-            fb_putchar_small('>', 0, 6);
-        fb_puts_small((char *)menu_labels[item1],
-                      strlen(menu_labels[item1]), 4, 6);
-    }
-}
-
-static void menu_up(){
-	menu_cursor--;
-    if (menu_cursor < 0) menu_cursor = MENU_ITEMS_COUNT - 1;
-    disp_menu();
-}
-
-static void menu_down(){
-	menu_cursor++;
-	if(menu_cursor > MENU_ITEMS_COUNT - 1) menu_cursor = 0;
-	disp_menu();
-}
-
-static void menu_select(){
-    switch (menu_cursor) {
-        case MENU_IDX_ANIMATION:
-            mode = NORMAL;
-            btn_onOnePress(KEY1, NULL);
-            btn_onOnePress(KEY2, bm_transition);
-            mode_setup_normal();
-            break;
-        case MENU_IDX_BLE:
-			mode = DOWNLOAD;
-			btn_onOnePress(KEY2, NULL);
-			btn_onLongPress(KEY1, NULL);
-			btn_onLongPress(KEY2, return_to_menu);
-			if (badge_cfg.ble_security) {
-				uint16_t auth_code = tmos_rand() % 10000;
-				legacy_set_auth_code(auth_code);
-				ble_enable_advertise();
-		#if HW_KEY_COUNT == 4
-				auxbtn_onOnePress(KEY4, bt_pairing_bypass);
-		#else
-				btn_onLongPress(KEY1, bt_pairing_bypass);
-		#endif
-				disp_auth_code(auth_code);
-			} else {
-				ble_enable_advertise();
-				start_ble_animation();
-		#if HW_KEY_COUNT == 4
-				auxbtn_onOnePress(KEY4, return_to_menu);
-		#else
-				btn_onLongPress(KEY1, return_to_menu);
-		#endif
-			}
-			break;
-        case MENU_IDX_CLOCK:
-            enter_clock_submenu();
-            break;
-        case MENU_IDX_GAMES:
-            enter_games_submenu();
-            break;
-        case MENU_IDX_SECURITY:
-            enter_security_submenu();
-            break;
-        case MENU_IDX_OFF:
-            mode = POWER_OFF;
-            poweroff();
-            break;
-    }
-}
-
-static void disp_stopwatch()
-{
-    uint32_t cs = sw_centiseconds;
-    uint32_t minutes = cs / 6000;
-    uint32_t seconds = (cs % 6000) / 100;
-    uint32_t centis  = cs % 100;
-
-    char buf[8];
-    buf[0] = '0' + minutes % 10;  // M:SS:cs - to be able to fit it on the badge at the usual font size 5x7
-    buf[1] = ':';
-    buf[2] = '0' + seconds / 10;
-    buf[3] = '0' + seconds % 10;
-    buf[4] = ':';
-    buf[5] = '0' + centis / 10;
-    buf[6] = '0' + centis % 10;
-    buf[7] = '\0';
-
-    memset(fb, 0, sizeof(fb));
-    fb_puts(buf, 7, 2, 2);  
-}
-
-static void sw_startstop()
-{
-    if (sw_state == SW_STOPPED) {
-        sw_state = SW_RUNNING;
-        tmos_start_reload_task(common_taskid, STOPWATCH_TICK, 10000 / 625);
-    } else {
-        sw_state = SW_STOPPED;
-        tmos_stop_task(common_taskid, STOPWATCH_TICK);
-    }
-}
-
-static void sw_reset()
-{
-    sw_centiseconds = 0;
-    disp_stopwatch();
-}
-
-static void sw_back()
-{
-    sw_state = SW_STOPPED;
-    tmos_stop_task(common_taskid, STOPWATCH_TICK);
-    enter_clock_submenu();
-}
 
 // Clock submenu: 0 = Time, 1 = Stopwatch
-static int clock_submenu_sel = 0;
 
-static void disp_clock_submenu()
-{
-    memset(fb, 0, sizeof(fb));
-    if (clock_submenu_sel == 0)
-        fb_putchar_small('>', 0, 0);
-    else
-        fb_putchar_small('>', 0, 6);
 
-    fb_puts_small("TIME", 4, 4, 0);
-    fb_puts_small("STOPWATCH", 9, 4, 6);
-}
 
-static void clock_submenu_nav()
-{
-    clock_submenu_sel ^= 1;
-    disp_clock_submenu();
-}
 
-static void clock_submenu_select()
-{
-    if (clock_submenu_sel == 0) {
-        // Enter Time mode
-        clock_active = 1;
-        tmos_start_reload_task(common_taskid, CLOCK_TICK, 1000000 / 625);
-        btn_onOnePress(KEY1, NULL);
-        btn_onOnePress(KEY2, NULL);
-		btn_onLongPress(KEY1, NULL);
-        btn_onLongPress(KEY2, enter_clock_submenu);
-    } else {
-        // Enter Stopwatch mode
-        sw_state = SW_STOPPED;
-        sw_centiseconds = 0;
-        disp_stopwatch();
-        btn_onOnePress(KEY1, sw_startstop);
-        btn_onOnePress(KEY2, sw_reset);
-		btn_onLongPress(KEY1, NULL);
-        btn_onLongPress(KEY2, sw_back);
-    }
-}
-
-static int security_submenu_sel = 0;  // 0 = ENABLE, 1 = DISABLE 
-
-static void disp_security_submenu()
-{
-    memset(fb, 0, sizeof(fb));
-    if (security_submenu_sel == 0)
-        fb_putchar_small('>', 0, 0);
-    else
-        fb_putchar_small('>', 0, 6);
-
-    fb_puts_small("ENABLE", 6, 4, 0);
-    fb_puts_small("DISABLE", 7, 4, 6);
-}
-
-static void security_submenu_nav()
-{
-    security_submenu_sel ^= 1;
-    disp_security_submenu();
-}
-
-static void security_submenu_select()
-{
-    badge_cfg.ble_security = (security_submenu_sel == 0) ? 1 : 0;
-    cfg_writeflash_def(&badge_cfg);
-    return_to_menu();
-}
-
-static void bt_pairing_bypass()
-{
-    legacy_bypass_auth();       // skip auth for this session
-#if HW_KEY_COUNT == 4
-    auxbtn_onOnePress(KEY4, return_to_menu);  // restore KEY4 to normal
-#else
-    btn_onLongPress(KEY1, return_to_menu);    // restore KEY1 long-press to normal
-#endif
-    start_ble_animation();      // drop PIN display, show BT animation
-}
-
-static void enter_security_submenu()
-{
-    stop_all_animation();
-    // cursor starts on current state
-    security_submenu_sel = badge_cfg.ble_security ? 0 : 1;
-    btn_onOnePress(KEY1, security_submenu_nav);   // navigate up/down
-    btn_onOnePress(KEY2, security_submenu_nav);   // navigate up/down
-#if HW_KEY_COUNT == 4
-    auxbtn_onOnePress(KEY3, security_submenu_select);  // confirm
-    auxbtn_onOnePress(KEY4, return_to_menu);           // cancel
-#else
-    btn_onLongPress(KEY1, security_submenu_select);    // confirm
-    btn_onLongPress(KEY2, return_to_menu);              // cancel
-#endif
-    disp_security_submenu();
-}
-
-static void enter_clock_submenu()
-{
-    clock_active = 0;
-    tmos_stop_task(common_taskid, CLOCK_TICK);
-    stop_all_animation();
-    clock_submenu_sel = 0;
-
-    btn_onOnePress(KEY1, clock_submenu_nav);
-    btn_onOnePress(KEY2, clock_submenu_nav);
-#if HW_KEY_COUNT == 4
-	btn_onLongPress(KEY1, NULL);
-    btn_onLongPress(KEY2, NULL);
-    auxbtn_onOnePress(KEY3, clock_submenu_select);
-    auxbtn_onOnePress(KEY4, return_to_menu);
-#else
-    btn_onLongPress(KEY1, clock_submenu_select);
-    btn_onLongPress(KEY2, return_to_menu);
-#endif
-
-    disp_clock_submenu();
-}
 
 // Games submenu: 0 = Snake, 1 = Flappy, 2 = Pong
-#define GAMES_COUNT 3
-static int games_submenu_sel = 0;
 
-static void disp_games_submenu(void)
-{
-    memset(fb, 0, sizeof(fb));
-    static const char *labels[] = { "SNAKE", "FLAPPY", "PONG" };
-
-    int page  = games_submenu_sel / 2;
-    int item0 = page * 2;
-    int item1 = page * 2 + 1;
-
-    if (games_submenu_sel == item0)
-        fb_putchar_small('>', 0, 0);
-    fb_puts_small((char *)labels[item0], strlen(labels[item0]), 4, 0);
-
-    if (item1 < GAMES_COUNT) {
-        if (games_submenu_sel == item1)
-            fb_putchar_small('>', 0, 6);
-        fb_puts_small((char *)labels[item1], strlen(labels[item1]), 4, 6);
-    }
-}
-
-static void games_submenu_nav(void)
-{
-    games_submenu_sel = (games_submenu_sel + 1) % GAMES_COUNT;
-    disp_games_submenu();
-}
-
-static void games_submenu_select(void)
-{
-    mode = GAME;
-    stop_all_animation();
-    switch (games_submenu_sel) {
-        case 0:
-            game_start((uint16_t *)fb);
-            break;
-        case 1:
-            flappy_start((uint16_t *)fb);
-            break;
-        case 2:
-            pong_start((uint16_t *)fb);
-            break;
-    }
-}
-
-static void enter_games_submenu(void)
-{
-    games_submenu_sel = 0;
-    stop_all_animation();
-
-    btn_onOnePress(KEY1, games_submenu_nav);
-    btn_onOnePress(KEY2, games_submenu_nav);
-#if HW_KEY_COUNT == 4
-    auxbtn_onOnePress(KEY3, games_submenu_select);
-    auxbtn_onOnePress(KEY4, return_to_menu);
-#else
-    btn_onLongPress(KEY1, games_submenu_select);
-    btn_onLongPress(KEY2, return_to_menu);
-#endif
-
-    disp_games_submenu();
-}
-
-void return_to_menu()
-{
-    stop_all_animation();
-    tmos_stop_task(common_taskid, CLOCK_TICK);
-    tmos_stop_task(common_taskid, STOPWATCH_TICK);
-    sw_state = SW_STOPPED;
-    clock_active = 0;
-
-    mode = MENU;
-    btn_onOnePress(KEY1, menu_up);
-    btn_onOnePress(KEY2, menu_down);
-#if HW_KEY_COUNT == 4
-    btn_onLongPress(KEY1, NULL);
-    btn_onLongPress(KEY2, NULL);
-    auxbtn_onOnePress(KEY3, menu_select);
-    auxbtn_onOnePress(KEY4, return_to_menu);
-#else
-    btn_onLongPress(KEY1, menu_select);
-    btn_onLongPress(KEY2, NULL);
-#endif
-    disp_menu();
-}
 
 static void disp_charging()
 {
@@ -1267,15 +933,63 @@ void reload_bmlist()
 	load_bmlist();
 }
 
+
+/* There is no menu any more (2026-12-29). The keys:
+ *   KEY1 short  speed readout while a scene plays
+ *   KEY1 long   Bluetooth on (again: back to the display)
+ *   KEY2 short  next message, when 1-bit messages play
+ *   KEY2 long   off; KEY1 wakes the badge */
+static void power_off()
+{
+	stop_all_animation();
+	mode = POWER_OFF;
+	poweroff();
+}
+
+static void bt_pairing_bypass()
+{
+	legacy_bypass_auth();       // skip auth for this session
+	btn_onLongPress(KEY1, back_to_normal);
+	start_ble_animation();      // drop PIN display, show BT animation
+}
+
+static void ble_mode()
+{
+	stop_all_animation();
+	mode = DOWNLOAD;
+	btn_onOnePress(KEY2, NULL);
+	btn_onLongPress(KEY2, back_to_normal);
+	if (badge_cfg.ble_security) {
+		uint16_t auth_code = tmos_rand() % 10000;
+		legacy_set_auth_code(auth_code);
+		ble_enable_advertise();
+		btn_onLongPress(KEY1, bt_pairing_bypass);
+		disp_auth_code(auth_code);
+	} else {
+		ble_enable_advertise();
+		start_ble_animation();
+		btn_onLongPress(KEY1, back_to_normal);
+	}
+}
+
 static void mode_setup_normal()
 {
+	btn_onOnePress(KEY1, NULL);
 	btn_onOnePress(KEY2, bm_transition);
-	btn_onLongPress(KEY1, NULL);
-	btn_onLongPress(KEY2, return_to_menu);
+	btn_onLongPress(KEY1, ble_mode);
+	btn_onLongPress(KEY2, power_off);
 	reload_bmlist();
-	grey_skip = 0;
-	if (!grey_play_start()) // a scene or stored pictures come first; KEY2 steps on
+	if (!grey_play_start()) // a scene or stored pictures come first
 		start_normal_animation();
+}
+
+static void back_to_normal()
+{
+	stop_all_animation();
+	if (!badge_cfg.ble_always_on)
+		ble_disable_advertise();
+	mode = NORMAL;
+	mode_setup_normal();
 }
 
 static void disp_ble_off()
@@ -1290,10 +1004,6 @@ void handle_after_rx()
     if (badge_cfg.reset_rx) {
         SYS_ResetExecute();
     } else {
-        tmos_stop_task(common_taskid, CLOCK_TICK);
-        tmos_stop_task(common_taskid, STOPWATCH_TICK);
-        sw_state = SW_STOPPED;
-        clock_active = 0;
         stop_all_animation();
         disp_ble_off();
         tmos_start_task(common_taskid, BLE_OFF_DONE, 1500000 / 625);  
@@ -1307,6 +1017,12 @@ int main()
 	debug_init();
 	PRINT("\nDebug console is on UART%d\n", DEBUG);
 
+	/* which build this is, readable on USB as the device's release number */
+	static const char build_mark[] = "XBLD:" __DATE__ " " __TIME__;
+	extern USB_DEV_DESCR dev_desc;
+	dev_desc.bcdDevice = crc32_rom((const uint8_t *)build_mark,
+			sizeof(build_mark) - 1) & 0xffff;
+
 	cdc_onWrite(legacy_usb_rx);
 	hiddev_onWrite(legacy_usb_rx);
 	usb_start();
@@ -1319,15 +1035,6 @@ int main()
 	bmlist_init(LED_COLS * 4);
 
 	btn_init();
-	btn_onOnePress(KEY1, menu_up);
-	btn_onOnePress(KEY2, menu_down);
-	btn_onLongPress(KEY1, menu_select);
-
-#if HW_KEY_COUNT == 4
-	auxbtn_init();
-	auxbtn_onOnePress(KEY3, menu_select);
-	auxbtn_onOnePress(KEY4, return_to_menu);
-#endif
 
 	power_init();
 	disp_charging();
@@ -1349,15 +1056,9 @@ int main()
 #if HW_KEY_COUNT == 4
 	auxbtn_init_task();
 #endif
-	game_init();
-	flappy_init();
-	pong_init();
 	stop_all_animation();
 
-	/* start playing right away; a long press on KEY2 opens the menu */
 	mode = NORMAL;
-	btn_onOnePress(KEY1, NULL);
-	btn_onOnePress(KEY2, bm_transition);
 	mode_setup_normal();
 	while (1) {
 		TMOS_SystemProcess();

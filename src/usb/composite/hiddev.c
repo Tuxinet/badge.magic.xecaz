@@ -137,6 +137,7 @@ static void hid_request_handler(USB_SETUP_REQ * request)
 }
 
 static volatile uint16_t transferred;
+static volatile uint8_t in_queued; // the receive callback has put an answer up
 
 static void ep_handler()
 {
@@ -146,9 +147,13 @@ static void ep_handler()
 
 	switch(token) {
 	case UIS_TOKEN_OUT:
+		in_queued = 0;
 		if (on_write)
 			on_write(ep_out, R8_USB_RX_LEN);
-		set_handshake(EP_NUM, USB_ACK, tog, 0);
+		/* upstream always loaded an empty IN packet here, which threw away
+		 * an answer the callback had just put up */
+		if (!in_queued)
+			set_handshake(EP_NUM, USB_ACK, tog, 0);
 		tog = !tog;
 		break;
 
@@ -180,6 +185,7 @@ void hiddev_fill_IN(uint8_t *buf, uint8_t len)
 
 	tog = !tog;
 	transferred = 0;
+	in_queued = 1;
 }
 
 static int wait_until_sent(uint16_t timeout_ms)
